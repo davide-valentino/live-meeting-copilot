@@ -1,0 +1,61 @@
+export type ContextDocument = {
+  id: string;
+  name: string;
+  text: string;
+};
+
+export type TranscriptTurn = {
+  speaker: number;
+  text: string;
+  start: number;
+  end: number;
+};
+
+export type SuggestionKind =
+  | "question"
+  | "talking_point"
+  | "risk"
+  | "action"
+  | "fact"
+  | "note";
+
+export type Suggestion = {
+  kind: SuggestionKind;
+  title: string;
+  text: string;
+  source?: string;
+};
+
+export type MeetingSummary = {
+  summary: string;
+  decisions: string[];
+  actions: string[];
+  openQuestions: string[];
+};
+
+export type ContextSession = {
+  sessionID: string;
+  model: string;
+  documents: Array<{ name: string; chars: number }>;
+  chars: number;
+};
+
+export const SUGGESTION_KIND_LABELS: Record<SuggestionKind, string> = {
+  question: "Ask",
+  talking_point: "Talking point",
+  risk: "Risk",
+  action: "Action",
+  fact: "Fact",
+  note: "Note",
+};
+
+export function countWords(text: string): number {
+  return text.trim() ? text.trim().split(/\s+/).length : 0;
+}
+
+export function formatClock(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}

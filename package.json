@@ -1,0 +1,28 @@
+{
+  "name": "live-meeting-copilot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Real-time speaker-labelled meeting transcript with OpenCode suggestions derived from a loaded brief.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "smoke": "node scripts/smoke-test.mjs",
+    "opencode:smoke": "node scripts/opencode-smoke.mjs"
+  },
+  "dependencies": {
+    "@opencode/client": "^2.3.2",
+    "next": "^14.2.35",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "typescript": "^5.6.3"
+  }
+}
