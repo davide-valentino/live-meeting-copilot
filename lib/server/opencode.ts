@@ -1,9 +1,14 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { OpenCode } from "@opencode/client";
-import { Service } from "@opencode/client/service";
+import {
+  Service,
+  fallback as serviceFile,
+  headers as serviceHeaders,
+  type Endpoint,
+} from "@opencode/client/service";
 
 import type {
   ContextDocument,
@@ -58,6 +63,57 @@ function basicAuth(password: string): string {
   return `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
 }
 
+const SERVICE_PROBE_TIMEOUT_MS = 2_000;
+
+// Next.js patches global fetch in route handlers and can serve stale cached GET
+// responses. Service health probes are GETs, so probe explicitly with no-store.
+const uncachedFetch: typeof fetch = (input, init) =>
+  fetch(input, { ...init, cache: "no-store" });
+
+async function discoverRegisteredService(): Promise<Endpoint | null> {
+  let raw: string;
+  try {
+    raw = readFileSync(serviceFile(), "utf8");
+  } catch {
+    return null;
+  }
+
+  try {
+    const info = JSON.parse(raw) as {
+      url?: unknown;
+      pid?: unknown;
+      version?: unknown;
+      password?: unknown;
+    };
+    if (typeof info.url !== "string" || typeof info.pid !== "number") {
+      return null;
+    }
+    const endpoint: Endpoint = {
+      url: info.url,
+      auth:
+        typeof info.password === "string" && info.password
+          ? { type: "basic", username: "opencode", password: info.password }
+          : undefined,
+    };
+    const response = await uncachedFetch(new URL("/api/info", info.url), {
+      headers: serviceHeaders(endpoint),
+      signal: AbortSignal.timeout(SERVICE_PROBE_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json().catch(() => null)) as {
+      pid?: unknown;
+      version?: unknown;
+    } | null;
+    if (!body || body.pid !== info.pid) return null;
+    if (typeof info.version === "string" && body.version !== info.version) {
+      return null;
+    }
+    return endpoint;
+  } catch {
+    return null;
+  }
+}
+
 async function connect(): Promise<Client> {
   let baseUrl = process.env.OPENCODE_BASE_URL?.trim();
   let headers: Record<string, string> = {};
@@ -70,13 +126,21 @@ async function connect(): Promise<Client> {
   }
 
   if (!baseUrl) {
-    // Discovers (or starts) the same local service the TUI uses.
-    const endpoint = await Service.ensure();
-    baseUrl = endpoint.url;
-    headers = Service.headers(endpoint) as Record<string, string>;
+    // Discover the registered local service first without Next's fetch cache;
+    // only fall back to ensure() (which can start it) when it is not healthy.
+    const registered = await discoverRegisteredService();
+    if (registered) {
+      baseUrl = registered.url;
+      headers = serviceHeaders(registered) ?? {};
+    } else {
+      // Discovers (or starts) the same local service the TUI uses.
+      const endpoint = await Service.ensure();
+      baseUrl = endpoint.url;
+      headers = serviceHeaders(endpoint) ?? {};
+    }
   }
 
-  return OpenCode.make({ baseUrl, headers });
+  return OpenCode.make({ baseUrl, headers, fetch: uncachedFetch });
 }
 
 async function getClient(): Promise<Client> {
@@ -89,11 +153,14 @@ async function getClient(): Promise<Client> {
   return clientPromise;
 }
 
-function parseConfiguredModel(value: string): ResolvedModel {
+function parseConfiguredModel(
+  value: string,
+  envName = "OPENCODE_MODEL",
+): ResolvedModel {
   const slash = value.indexOf("/");
   if (slash < 1 || slash === value.length - 1) {
     throw new Error(
-      `OPENCODE_MODEL must look like "provider/model" or "provider/model#variant"; got "${value}".`,
+      `${envName} must look like "provider/model" or "provider/model#variant"; got "${value}".`,
     );
   }
 
@@ -104,7 +171,7 @@ function parseConfiguredModel(value: string): ResolvedModel {
   const variant = hash === -1 ? undefined : rest.slice(hash + 1);
 
   if (!id) {
-    throw new Error(`OPENCODE_MODEL has no model id: "${value}".`);
+    throw new Error(`${envName} has no model id: "${value}".`);
   }
 
   return {
@@ -148,6 +215,12 @@ async function resolveModel(client: Client): Promise<ResolvedModel> {
   });
 
   return modelPromise;
+}
+
+async function resolveTitleModel(client: Client): Promise<ResolvedModel> {
+  const configured = process.env.OPENCODE_TITLE_MODEL?.trim();
+  if (configured) return parseConfiguredModel(configured, "OPENCODE_TITLE_MODEL");
+  return resolveModel(client);
 }
 
 function truncate(value: string, limit: number): string {
@@ -540,6 +613,194 @@ export async function generateSummary(input: {
     model: model.label,
     generatedAt: Date.now(),
   };
+}
+
+const MAX_TITLE_BRIEF_CHARS = 1_500;
+const MAX_TITLE_TURNS = 10;
+const MAX_TITLE_TRANSCRIPT_CHARS = 2_500;
+const MAX_TITLE_CHARS = 100;
+
+function buildTitlePrompt(
+  documents: ContextDocument[],
+  turns: TranscriptTurn[],
+  names: Record<number, string>,
+): string {
+  const briefParts: string[] = [];
+  let briefBudget = MAX_TITLE_BRIEF_CHARS;
+  for (const [index, document] of documents.entries()) {
+    if (briefBudget <= 0) break;
+    const text = truncate(
+      document.text.trim(),
+      Math.min(750, briefBudget),
+    );
+    briefBudget -= text.length;
+    briefParts.push(
+      `Document ${index + 1}: ${document.name}\n${text}`,
+    );
+  }
+
+  const transcriptLines: string[] = [];
+  let transcriptChars = 0;
+  for (const turn of turns.slice(0, MAX_TITLE_TURNS)) {
+    const speaker = names[turn.speaker]?.trim() || `Speaker ${turn.speaker}`;
+    const line = `${speaker}: ${truncate(turn.text.trim(), 400)}`;
+    if (
+      transcriptLines.length > 0 &&
+      transcriptChars + line.length > MAX_TITLE_TRANSCRIPT_CHARS
+    ) {
+      break;
+    }
+    transcriptLines.push(line);
+    transcriptChars += line.length;
+  }
+
+  return [
+    "Name this meeting so it is easy to find later in a list of saved sessions.",
+    "Return ONLY the title on one line: 3 to 7 words, sentence case, no quotes, no trailing period, no label like 'Title:'.",
+    "Name the specific subject being discussed. Use the same language as the meeting. Do not invent facts.",
+    "",
+    "MEETING BRIEF",
+    briefParts.length > 0 ? briefParts.join("\n\n") : "No meeting brief provided.",
+    "END MEETING BRIEF",
+    "",
+    "OPENING TRANSCRIPT",
+    transcriptLines.length > 0
+      ? transcriptLines.join("\n")
+      : "No transcript yet.",
+    "END OPENING TRANSCRIPT",
+  ].join("\n");
+}
+
+function sanitizeGeneratedTitle(raw: string): string | null {
+  const firstLine =
+    raw
+      .trim()
+      .replace(/^```[a-z]*\s*/i, "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? "";
+  if (!firstLine) return null;
+
+  let title = firstLine
+    .replace(/^(?:session\s+)?title\s*[:\-–—]\s*/i, "")
+    .replace(/^[-*•]\s+/, "")
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
+    .replace(/[.;]+$/g, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!title || title.length < 2) return null;
+  if (title.length > MAX_TITLE_CHARS) {
+    title = title.slice(0, MAX_TITLE_CHARS).trimEnd();
+  }
+  // Some models return sentence case with a lowercase first letter. Capitalize
+  // it, but leave camelCase brand names like "iPhone" untouched.
+  if (/^[a-z]/.test(title) && !/^[a-z][A-Z]/.test(title)) {
+    title = `${title.charAt(0).toUpperCase()}${title.slice(1)}`;
+  }
+
+  const lower = title.toLowerCase();
+  if (
+    [
+      "new session",
+      "untitled",
+      "untitled meeting",
+      "live meeting",
+      "live meeting copilot",
+      "meeting",
+      "session",
+      "context ready",
+    ].includes(lower)
+  ) {
+    return null;
+  }
+
+  return title;
+}
+
+export type TitleResult = {
+  title: string;
+  model: string;
+};
+
+export async function generateSessionTitle(input: {
+  documents: ContextDocument[];
+  turns: TranscriptTurn[];
+  names: Record<number, string>;
+  sessionID?: string | null;
+}): Promise<TitleResult> {
+  const client = await getClient();
+  const titleModel = await resolveTitleModel(client);
+  const prompt = buildTitlePrompt(input.documents, input.turns, input.names);
+
+  const candidates: ResolvedModel[] = [titleModel];
+  let mainModel: ResolvedModel | null = null;
+  try {
+    mainModel = await resolveModel(client);
+    if (mainModel.label !== titleModel.label) candidates.push(mainModel);
+  } catch {
+    // resolveModel errors are reported below if title generation cannot run.
+  }
+
+  let text = "";
+  let usedModel = titleModel;
+  let lastError: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      const result = await client.experimental.generate.text(
+        { prompt, model: candidate.ref },
+        { signal: AbortSignal.timeout(30_000) },
+      );
+      const candidateText = result.text ?? "";
+      if (candidateText.trim()) {
+        text = candidateText;
+        usedModel = candidate;
+        break;
+      }
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (!text.trim() && input.sessionID) {
+    try {
+      const result = await client.session.generate(
+        { sessionID: input.sessionID, prompt },
+        { signal: AbortSignal.timeout(GENERATE_TIMEOUT_MS) },
+      );
+      text = result.text;
+      if (text.trim() && mainModel) usedModel = mainModel;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  const title = sanitizeGeneratedTitle(text);
+  if (!title) {
+    if (lastError instanceof Error && lastError.message) {
+      throw new Error(
+        `Could not generate a title: ${lastError.message}`,
+      );
+    }
+    throw new Error(
+      "The model returned an unusable title. Try again or edit the title manually.",
+    );
+  }
+
+  return { title, model: usedModel.label };
+}
+
+export async function renameOpenCodeSession(
+  sessionID: string,
+  title: string,
+): Promise<void> {
+  try {
+    const client = await getClient();
+    await client.session.update({ sessionID, title });
+  } catch {
+    // Best-effort sync; the saved-session title is authoritative.
+  }
 }
 
 export async function openCodeHealth(): Promise<{

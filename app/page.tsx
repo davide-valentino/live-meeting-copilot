@@ -201,6 +201,10 @@ export default function Home() {
   const modelLabelRef = useRef<string | null>(null);
   const loadedSignatureRef = useRef<string | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const sessionTitleRef = useRef<string | null>(null);
+  const autoTitleEligibleRef = useRef(false);
+  const autoTitleAttemptedRef = useRef<string | null>(null);
+  const autoTitleInFlightRef = useRef<string | null>(null);
   const baseElapsedRef = useRef(0);
   const savedFieldsRef = useRef<Partial<SnapshotFields>>({});
   const saveTimerRef = useRef<number | null>(null);
@@ -308,6 +312,30 @@ export default function Home() {
     return baseElapsedRef.current;
   }, []);
 
+  const upsertSessionSummary = useCallback(
+    (summary: MeetingSessionSummary) => {
+      setSessions((previousList) => {
+        const existing = previousList.find((item) => item.id === summary.id);
+        const incoming =
+          existing && existing.updatedAt > summary.updatedAt
+            ? {
+                ...summary,
+                title: existing.title,
+                titleSource: existing.titleSource,
+                titleGeneratedAt: existing.titleGeneratedAt,
+              }
+            : summary;
+        const next = previousList.filter((item) => item.id !== incoming.id);
+        next.push(incoming);
+        next.sort(
+          (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
+        );
+        return next;
+      });
+    },
+    [],
+  );
+
   const persistSnapshot = useCallback(
     async (overrides?: { elapsed?: number }): Promise<void> => {
       const id = sessionIdRef.current;
@@ -362,18 +390,7 @@ export default function Home() {
         setSaveError(null);
 
         if (payload.summary) {
-          const updatedSummary = payload.summary;
-          setSessions((previousList) => {
-            const next = previousList.filter(
-              (item) => item.id !== updatedSummary.id,
-            );
-            next.push(updatedSummary);
-            next.sort(
-              (a, b) =>
-                b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
-            );
-            return next;
-          });
+          upsertSessionSummary(payload.summary);
         }
       } catch (cause) {
         if (sessionIdRef.current === id) {
@@ -385,7 +402,7 @@ export default function Home() {
         }
       }
     },
-    [currentElapsed],
+    [currentElapsed, upsertSessionSummary],
   );
 
   const enqueueSave = useCallback(
@@ -425,6 +442,10 @@ export default function Home() {
     clearSaveTimer();
     sessionIdRef.current = null;
     setSessionId(null);
+    sessionTitleRef.current = null;
+    autoTitleEligibleRef.current = false;
+    autoTitleAttemptedRef.current = null;
+    autoTitleInFlightRef.current = null;
     try {
       window.localStorage.setItem(CURRENT_SESSION_KEY, "");
     } catch {
@@ -502,6 +523,11 @@ export default function Home() {
         clearSaveTimer();
         sessionIdRef.current = session.id;
         setSessionId(session.id);
+        sessionTitleRef.current = session.title;
+        autoTitleEligibleRef.current =
+          session.titleSource === "auto" && session.titleGeneratedAt === null;
+        autoTitleAttemptedRef.current = null;
+        autoTitleInFlightRef.current = null;
         try {
           window.localStorage.setItem(CURRENT_SESSION_KEY, session.id);
         } catch {
@@ -637,6 +663,168 @@ export default function Home() {
       }
     },
     [resetWorkspace],
+  );
+
+  const requestSessionTitle = useCallback(
+    async (
+      id: string,
+      options: {
+        turns?: Turn[];
+        names?: Record<number, string>;
+        force?: boolean;
+        silent?: boolean;
+      } = {},
+    ): Promise<boolean> => {
+      if (!options.silent) setSessionsError(null);
+      try {
+        const body: Record<string, unknown> = {};
+        if (options.turns && options.turns.length > 0) {
+          body.turns = options.turns;
+          if (options.names) body.names = options.names;
+        }
+        if (options.force) body.force = true;
+
+        const response = await fetch(
+          `/api/sessions/${encodeURIComponent(id)}/title`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          summary?: MeetingSessionSummary;
+          skipped?: boolean;
+          error?: string;
+        };
+        if (!response.ok) {
+          throw new Error(
+            payload.error || "Could not generate a session title.",
+          );
+        }
+
+        if (id === sessionIdRef.current && payload.skipped) {
+          autoTitleEligibleRef.current = false;
+        }
+        if (payload.summary) {
+          const summaryRow = payload.summary;
+          upsertSessionSummary(summaryRow);
+          if (sessionIdRef.current === summaryRow.id) {
+            sessionTitleRef.current = summaryRow.title;
+            autoTitleEligibleRef.current =
+              summaryRow.titleSource === "auto" &&
+              summaryRow.titleGeneratedAt === null;
+          }
+        }
+        return true;
+      } catch (cause) {
+        if (!options.silent) {
+          setSessionsError(
+            cause instanceof Error
+              ? cause.message
+              : "Could not generate a session title.",
+          );
+        }
+        return false;
+      }
+    },
+    [upsertSessionSummary],
+  );
+
+  const triggerAutoTitle = useCallback(
+    (requireSignal: boolean): void => {
+      const id = sessionIdRef.current;
+      if (!id || !autoTitleEligibleRef.current) return;
+      if (
+        autoTitleAttemptedRef.current === id ||
+        autoTitleInFlightRef.current === id
+      ) {
+        return;
+      }
+
+      const currentTurns = turnsRef.current;
+      if (currentTurns.length === 0) return;
+      if (requireSignal) {
+        const words = currentTurns.reduce(
+          (total, turn) => total + countWords(turn.text),
+          0,
+        );
+        if (currentTurns.length < 2 && words < 6) return;
+      }
+
+      autoTitleAttemptedRef.current = id;
+      autoTitleInFlightRef.current = id;
+      void requestSessionTitle(id, {
+        turns: currentTurns.slice(0, 20),
+        names: namesRef.current,
+        silent: true,
+      }).finally(() => {
+        if (autoTitleInFlightRef.current === id) {
+          autoTitleInFlightRef.current = null;
+        }
+      });
+    },
+    [requestSessionTitle],
+  );
+
+  const handleRenameSession = useCallback(
+    async (id: string, title: string): Promise<boolean> => {
+      const clean = title.trim();
+      if (!clean) return false;
+      setSessionsError(null);
+      try {
+        const response = await fetch(
+          `/api/sessions/${encodeURIComponent(id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: clean }),
+          },
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          summary?: MeetingSessionSummary;
+          error?: string;
+        };
+        if (!response.ok) {
+          throw new Error(payload.error || "Could not rename the session.");
+        }
+        if (payload.summary) {
+          const summaryRow = payload.summary;
+          upsertSessionSummary(summaryRow);
+          if (sessionIdRef.current === id) {
+            sessionTitleRef.current = summaryRow.title;
+            autoTitleEligibleRef.current =
+              summaryRow.titleSource === "auto" &&
+              summaryRow.titleGeneratedAt === null;
+          }
+        }
+        return true;
+      } catch (cause) {
+        setSessionsError(
+          cause instanceof Error
+            ? cause.message
+            : "Could not rename the session.",
+        );
+        return false;
+      }
+    },
+    [upsertSessionSummary],
+  );
+
+  const handleAutoNameSession = useCallback(
+    async (id: string): Promise<boolean> => {
+      const options: {
+        turns?: Turn[];
+        names?: Record<number, string>;
+        force: boolean;
+      } = { force: true };
+      if (id === sessionIdRef.current && turnsRef.current.length > 0) {
+        options.turns = turnsRef.current.slice(0, 20);
+        options.names = namesRef.current;
+      }
+      return requestSessionTitle(id, options);
+    },
+    [requestSessionTitle],
   );
 
   useEffect(() => {
@@ -841,7 +1029,7 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           documents: docs,
-          title: docs[0]?.name ? `Meeting: ${docs[0].name}` : undefined,
+          title: sessionTitleRef.current ?? undefined,
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as
@@ -1022,9 +1210,6 @@ export default function Home() {
     const docs = documentsRef.current;
     const context = contextRef.current;
     const model = modelLabelRef.current ?? context?.model ?? null;
-    const title = docs[0]?.name
-      ? `Meeting: ${docs[0].name}`
-      : `Meeting ${new Date().toLocaleString()}`;
     const elapsed = Math.round(Math.max(0, currentElapsed()) * 10) / 10;
     const snapshot = {
       documents: docs,
@@ -1041,7 +1226,7 @@ export default function Home() {
     const response = await fetch("/api/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, ...snapshot }),
+      body: JSON.stringify(snapshot),
     });
     const payload = (await response.json().catch(() => ({}))) as {
       session?: MeetingSession;
@@ -1059,14 +1244,12 @@ export default function Home() {
 
     sessionIdRef.current = created.id;
     setSessionId(created.id);
-    setSessions((previous) => {
-      const next = previous.filter((item) => item.id !== summaryRow.id);
-      next.push(summaryRow);
-      next.sort(
-        (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
-      );
-      return next;
-    });
+    sessionTitleRef.current = created.title;
+    autoTitleEligibleRef.current =
+      created.titleSource === "auto" && created.titleGeneratedAt === null;
+    autoTitleAttemptedRef.current = null;
+    autoTitleInFlightRef.current = null;
+    upsertSessionSummary(summaryRow);
     try {
       window.localStorage.setItem(CURRENT_SESSION_KEY, created.id);
     } catch {
@@ -1075,7 +1258,7 @@ export default function Home() {
     savedFieldsRef.current = snapshotFields(snapshot);
     setSaveError(null);
     return created.id;
-  }, [currentElapsed]);
+  }, [currentElapsed, upsertSessionSummary]);
 
   const stop = useCallback(async () => {
     if (stoppingRef.current) return;
@@ -1095,10 +1278,11 @@ export default function Home() {
     await cleanupAudio();
     const finalElapsed = freezeElapsed();
     await flushSave({ elapsed: finalElapsed });
+    triggerAutoTitle(false);
     setInterim([]);
     setStatus("idle");
     stoppingRef.current = false;
-  }, [cleanupAudio, flushSave, freezeElapsed]);
+  }, [cleanupAudio, flushSave, freezeElapsed, triggerAutoTitle]);
 
   const start = useCallback(async () => {
     if (status === "connecting" || status === "live" || status === "stopping") {
@@ -1244,6 +1428,7 @@ export default function Home() {
         void cleanupAudio();
         const finalElapsed = freezeElapsed();
         void flushSave({ elapsed: finalElapsed });
+        triggerAutoTitle(false);
         setInterim([]);
 
         if (stoppingRef.current) {
@@ -1289,6 +1474,7 @@ export default function Home() {
     handleResult,
     prepareContext,
     status,
+    triggerAutoTitle,
   ]);
 
   useEffect(() => {
@@ -1315,6 +1501,11 @@ export default function Home() {
 
     return () => window.clearInterval(timer);
   }, [status, autoSuggest, contextStatus, requestSuggestions]);
+
+  useEffect(() => {
+    if (status !== "live" || !sessionId || turns.length === 0) return;
+    triggerAutoTitle(true);
+  }, [status, sessionId, turns, triggerAutoTitle]);
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -1510,6 +1701,7 @@ export default function Home() {
           <SessionsPanel
             sessions={sessions}
             activeId={sessionId}
+            activeOpenCodeId={context?.sessionID ?? null}
             loading={sessionsLoading}
             openingId={openingSessionId}
             error={sessionsError}
@@ -1524,6 +1716,8 @@ export default function Home() {
             onOpen={(id) => void openSession(id)}
             onNew={() => void startNewSession()}
             onDelete={(id) => void handleDeleteSession(id)}
+            onRename={handleRenameSession}
+            onAutoName={handleAutoNameSession}
           />
 
           <ContextPanel

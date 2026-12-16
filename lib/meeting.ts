@@ -53,6 +53,8 @@ export type ContextSession = {
   chars: number;
 };
 
+export type TitleSource = "auto" | "manual";
+
 export type MeetingSession = {
   id: string;
   title: string;
@@ -67,6 +69,8 @@ export type MeetingSession = {
   summary: MeetingSummary | null;
   lastSuggestedAt: number | null;
   elapsed: number;
+  titleSource: TitleSource;
+  titleGeneratedAt: number | null;
 };
 
 export type MeetingSessionSummary = {
@@ -81,6 +85,8 @@ export type MeetingSessionSummary = {
   documentCount: number;
   hasSummary: boolean;
   preview: string | null;
+  titleSource: TitleSource;
+  titleGeneratedAt: number | null;
 };
 
 export const SUGGESTION_KIND_LABELS: Record<SuggestionKind, string> = {

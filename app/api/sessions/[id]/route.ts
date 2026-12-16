@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { renameOpenCodeSession } from "@/lib/server/opencode";
 import {
   deleteSession,
   getSession,
@@ -67,7 +68,11 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
     if (record.title !== undefined) {
       const title = parseSessionTitle(record.title);
-      if (title) patch.title = title;
+      if (!title) {
+        throw new BadRequestError("title cannot be empty.");
+      }
+      patch.title = title;
+      patch.titleSource = "manual";
     }
     if (record.documents !== undefined) {
       patch.documents = parseDocuments(record.documents);
@@ -100,6 +105,10 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     const updated = updateSession(id, patch);
     if (!updated) {
       return NextResponse.json({ error: "Session not found." }, { status: 404 });
+    }
+
+    if (patch.title && updated.context?.sessionID) {
+      void renameOpenCodeSession(updated.context.sessionID, updated.title);
     }
 
     return NextResponse.json({ summary: summarizeSession(updated) });

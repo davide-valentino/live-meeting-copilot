@@ -8,6 +8,7 @@ Real-time speaker-labelled transcription plus an OpenCode meeting copilot.
 - Wrap-up with summary, decisions, actions, and open questions
 - Editable speaker names, live interim text, copy transcript
 - Saved meeting sessions in local SQLite: reopen transcripts, suggestions, wrap-ups, and context after a browser or server restart
+- Auto-generated session names (using the configured Ollama model), inline rename, and copyable session IDs for debugging
 - Temporary Deepgram tokens minted server-side
 - Next.js 14 App Router, React 18, TypeScript
 
@@ -31,6 +32,7 @@ cp .env.local.example .env.local
 #   DEEPGRAM_API_KEY=...
 #   OPENCODE_MODEL="ollama-cloud/deepseek-v4.1-flash#low"
 #   # optional: COPILOT_DB_PATH=/path/to/sessions.db
+#   # optional cheap auto-naming model: OPENCODE_TITLE_MODEL="ollama-cloud/gpt-oss:20b#low"
 npm run dev
 ```
 
@@ -88,12 +90,22 @@ local SQLite persistence OpenCode uses for its own service:
   `busy_timeout=5000`, foreign keys on, and owner-only (`0600`) file
   permissions on the database and its WAL/SHM sidecars.
 - Each session stores its title, timestamps, model, brief documents, transcript
-  turns, speaker names, latest suggestions, wrap-up, elapsed duration, and the
-  associated OpenCode `sessionID`.
+  turns, speaker names, latest suggestions, wrap-up, elapsed duration, title
+  source, and the associated OpenCode `sessionID`.
+- Fresh sessions get a unique provisional title (`Meeting · 16 Dec, 22:46:12`)
+  until the opening transcript is available. The app then generates a short
+  title once from the brief and first transcript turns using the configured
+  Ollama model (override with `OPENCODE_TITLE_MODEL`; default
+  `OPENCODE_MODEL`). Titles are kept in sync with the OpenCode session title.
+- Titles are editable inline from the **Saved sessions** panel; manual edits
+  set `title_source = manual` and are never overwritten by auto-naming. The
+  edit form also has **Auto-name** to regenerate from the saved brief/transcript.
+  Each row shows a short saved-session ID; the active session details show the
+  full `ms_...` ID and OpenCode `ses_...` ID with copy buttons.
 - The client autosaves changed fields (debounced) while the meeting runs and
   flushes on stop. On page load it restores the last opened session; the
-  **Saved sessions** panel lets you open or delete past sessions or start a new
-  one.
+  **Saved sessions** panel lets you open, rename, auto-name or delete past
+  sessions or start a new one.
 - Reopening a session reuses its OpenCode `sessionID`, so OpenCode keeps serving
   suggestions from the seeded context after a server restart. Use **Reload
   context** to seed a fresh OpenCode session if it was removed outside the app.
@@ -153,7 +165,8 @@ Findings that shaped this implementation:
 | `GET /api/sessions` | List saved meeting sessions (summary metadata) |
 | `POST /api/sessions` | Create a saved meeting session |
 | `GET /api/sessions/[id]` | Load a full saved meeting session |
-| `PATCH /api/sessions/[id]` | Update changed session fields |
+| `PATCH /api/sessions/[id]` | Update changed session fields; setting `title` marks it manual |
+| `POST /api/sessions/[id]/title` | Auto-generate a title from brief + transcript (`force: true` to regenerate) |
 | `DELETE /api/sessions/[id]` | Delete a saved meeting session |
 
 Server-side limits: 8 documents, 50k chars per document, 120k chars total,
@@ -188,7 +201,8 @@ app/
   api/summary/route.ts       # wrap-up
   api/token/route.ts         # Deepgram token
   api/sessions/route.ts      # list + create saved sessions
-  api/sessions/[id]/route.ts # load, autosave, delete a session
+  api/sessions/[id]/route.ts # load, autosave, rename, delete a session
+  api/sessions/[id]/title/route.ts # auto-name a session from brief + transcript
   components/ContextPanel.tsx
   components/SessionsPanel.tsx
   components/SuggestionsPanel.tsx
@@ -213,6 +227,9 @@ scripts/
 - Saved sessions live in local SQLite on this machine. Deleting a saved session
   removes the app's transcript/notes but leaves the corresponding OpenCode
   session in OpenCode's own history.
+- Auto-naming makes one tiny transient model call per session (using the
+  configured Ollama model unless `OPENCODE_TITLE_MODEL` overrides it). Manual
+  titles are protected; **Auto-name** regenerates on demand.
 - Each context reload creates a new OpenCode session. Old sessions remain in
   OpenCode history. If an OpenCode session referenced by a saved meeting was
   deleted outside the app, reload context for that meeting to seed a new one.

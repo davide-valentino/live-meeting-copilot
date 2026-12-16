@@ -19,14 +19,45 @@ import type {
   MeetingSummary,
   SessionTurn,
   Suggestion,
+  TitleSource,
 } from "@/lib/meeting";
 import { countWords } from "@/lib/meeting";
 
 type Db = Database.Database;
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const DEFAULT_LIST_LIMIT = 100;
 const PREVIEW_CHARS = 140;
+
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** Unique, readable placeholder used until the model names the meeting. */
+export function provisionalSessionTitle(timestamp = Date.now()): string {
+  const date = new Date(timestamp);
+  const day = String(date.getDate()).padStart(2, "0");
+  const month = MONTH_NAMES[date.getMonth()] ?? "Jan";
+  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(
+    date.getSeconds(),
+  )}`;
+  return `Meeting · ${day} ${month}, ${time}`;
+}
 
 type SessionRow = {
   id: string;
@@ -47,6 +78,8 @@ type SessionRow = {
   document_count: number;
   has_summary: number;
   preview: string | null;
+  title_source: string;
+  title_generated_at: number | null;
 };
 
 type SessionSummaryRow = Pick<
@@ -62,10 +95,14 @@ type SessionSummaryRow = Pick<
   | "document_count"
   | "has_summary"
   | "preview"
+  | "title_source"
+  | "title_generated_at"
 >;
 
 export type SessionPatch = {
   title?: string;
+  titleSource?: TitleSource;
+  titleGeneratedAt?: number | null;
   documents?: ContextDocument[];
   turns?: SessionTurn[];
   names?: Record<number, string>;
@@ -140,8 +177,26 @@ function migrate(db: Db): void {
       word_count INTEGER NOT NULL DEFAULT 0,
       document_count INTEGER NOT NULL DEFAULT 0,
       has_summary INTEGER NOT NULL DEFAULT 0,
-      preview TEXT
+      preview TEXT,
+      title_source TEXT NOT NULL DEFAULT 'auto',
+      title_generated_at INTEGER
     );
+  `);
+
+  const columns = db
+    .prepare("PRAGMA table_info(sessions)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has("title_source")) {
+    db.exec(
+      "ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'auto'",
+    );
+  }
+  if (!names.has("title_generated_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN title_generated_at INTEGER");
+  }
+
+  db.exec(`
     CREATE INDEX IF NOT EXISTS sessions_updated_at_idx
       ON sessions (updated_at DESC, created_at DESC);
   `);
@@ -183,6 +238,10 @@ function parseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
+function toTitleSource(value: string): TitleSource {
+  return value === "manual" ? "manual" : "auto";
+}
+
 function toSession(row: SessionRow): MeetingSession {
   return {
     id: row.id,
@@ -198,6 +257,8 @@ function toSession(row: SessionRow): MeetingSession {
     summary: parseJson<MeetingSummary | null>(row.summary_json, null),
     lastSuggestedAt: row.last_suggested_at,
     elapsed: row.elapsed,
+    titleSource: toTitleSource(row.title_source),
+    titleGeneratedAt: row.title_generated_at ?? null,
   };
 }
 
@@ -214,6 +275,8 @@ function toSummary(row: SessionSummaryRow): MeetingSessionSummary {
     documentCount: row.document_count,
     hasSummary: row.has_summary === 1,
     preview: row.preview,
+    titleSource: toTitleSource(row.title_source),
+    titleGeneratedAt: row.title_generated_at ?? null,
   };
 }
 
@@ -268,6 +331,8 @@ export function summarizeSession(session: MeetingSession): MeetingSessionSummary
     documentCount: derived.documentCount,
     hasSummary: derived.hasSummary === 1,
     preview: derived.preview,
+    titleSource: session.titleSource,
+    titleGeneratedAt: session.titleGeneratedAt,
   };
 }
 
@@ -275,7 +340,8 @@ export function listSessions(limit = DEFAULT_LIST_LIMIT): MeetingSessionSummary[
   const rows = getDb()
     .prepare(
       `SELECT id, title, created_at, updated_at, model, elapsed,
-              turn_count, word_count, document_count, has_summary, preview
+              turn_count, word_count, document_count, has_summary, preview,
+              title_source, title_generated_at
        FROM sessions
        ORDER BY updated_at DESC, created_at DESC
        LIMIT ?`,
@@ -296,9 +362,23 @@ export function createSession(input: SessionCreateInput): {
   summary: MeetingSessionSummary;
 } {
   const now = Date.now();
+  const id = `ms_${randomUUID()}`;
+  const explicitTitle = input.title?.trim();
+  let title = explicitTitle || provisionalSessionTitle(now);
+  if (!explicitTitle) {
+    const baseTitle = title;
+    let suffix = 2;
+    while (
+      getDb()
+        .prepare("SELECT 1 FROM sessions WHERE title = ? LIMIT 1")
+        .get(title)
+    ) {
+      title = `${baseTitle} (${suffix++})`;
+    }
+  }
   const session: MeetingSession = {
-    id: `ms_${randomUUID()}`,
-    title: input.title?.trim() || "Live meeting",
+    id,
+    title,
     createdAt: now,
     updatedAt: now,
     model: input.model ?? null,
@@ -310,6 +390,8 @@ export function createSession(input: SessionCreateInput): {
     summary: input.summary ?? null,
     lastSuggestedAt: input.lastSuggestedAt ?? null,
     elapsed: input.elapsed ?? 0,
+    titleSource: input.titleSource ?? "auto",
+    titleGeneratedAt: input.titleGeneratedAt ?? null,
   };
   const derived = derive(session);
 
@@ -319,8 +401,9 @@ export function createSession(input: SessionCreateInput): {
         id, title, created_at, updated_at, model, context_json,
         documents_json, turns_json, names_json, suggestions_json,
         summary_json, last_suggested_at, elapsed,
-        turn_count, word_count, document_count, has_summary, preview
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        turn_count, word_count, document_count, has_summary, preview,
+        title_source, title_generated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       session.id,
@@ -341,6 +424,8 @@ export function createSession(input: SessionCreateInput): {
       derived.documentCount,
       derived.hasSummary,
       derived.preview,
+      session.titleSource,
+      session.titleGeneratedAt,
     );
 
   return { session, summary: summarizeSession(session) };
@@ -357,6 +442,11 @@ export function updateSession(
     ...existing,
     updatedAt: Date.now(),
     title: patch.title ?? existing.title,
+    titleSource: patch.titleSource ?? existing.titleSource,
+    titleGeneratedAt:
+      patch.titleGeneratedAt !== undefined
+        ? patch.titleGeneratedAt
+        : existing.titleGeneratedAt,
     documents: patch.documents ?? existing.documents,
     turns: patch.turns ?? existing.turns,
     names: patch.names ?? existing.names,
@@ -379,7 +469,8 @@ export function updateSession(
         documents_json = ?, turns_json = ?, names_json = ?,
         suggestions_json = ?, summary_json = ?, last_suggested_at = ?,
         elapsed = ?, turn_count = ?, word_count = ?,
-        document_count = ?, has_summary = ?, preview = ?
+        document_count = ?, has_summary = ?, preview = ?,
+        title_source = ?, title_generated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -399,6 +490,8 @@ export function updateSession(
       derived.documentCount,
       derived.hasSummary,
       derived.preview,
+      updated.titleSource,
+      updated.titleGeneratedAt,
       id,
     );
 

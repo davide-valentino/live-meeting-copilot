@@ -44,9 +44,7 @@ export async function POST(request: Request) {
 
     const documents =
       record.documents === undefined ? [] : parseDocuments(record.documents);
-    const title =
-      parseSessionTitle(record.title) ??
-      (documents[0] ? `Meeting: ${documents[0].name}` : "Live meeting");
+    const title = parseSessionTitle(record.title);
 
     const created = createSession({
       title,
