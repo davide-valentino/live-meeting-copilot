@@ -267,7 +267,6 @@ h1 {
   height: calc(100vh - 338px);
   min-height: 380px;
   scroll-behavior: smooth;
-  overscroll-behavior: contain;
 }
 
 .empty-state {
@@ -973,7 +972,6 @@ h1 {
   padding: 14px 16px;
   max-height: calc(100vh - 400px);
   overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .suggestion-card {
