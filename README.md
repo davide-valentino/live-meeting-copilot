@@ -7,6 +7,7 @@ Real-time speaker-labelled transcription plus an OpenCode meeting copilot.
 - Live suggestion cards derived from the brief and the recent transcript
 - Wrap-up with summary, decisions, actions, and open questions
 - Editable speaker names, live interim text, copy transcript
+- Saved meeting sessions in local SQLite: reopen transcripts, suggestions, wrap-ups, and context after a browser or server restart
 - Temporary Deepgram tokens minted server-side
 - Next.js 14 App Router, React 18, TypeScript
 
@@ -29,6 +30,7 @@ cp .env.local.example .env.local
 # edit .env.local:
 #   DEEPGRAM_API_KEY=...
 #   OPENCODE_MODEL="ollama-cloud/deepseek-v4.1-flash#low"
+#   # optional: COPILOT_DB_PATH=/path/to/sessions.db
 npm run dev
 ```
 
@@ -72,6 +74,29 @@ If your OpenCode server is not the auto-discovered local service, set
 
 The brief is only seeded once per context load. Suggestion calls are transient;
 history does not grow with every refresh.
+
+### Session storage
+
+Saved meetings use a local SQLite database (via `better-sqlite3`), matching the
+local SQLite persistence OpenCode uses for its own service:
+
+- Default file:
+  `~/.local/share/live-meeting-copilot/sessions.db`
+  (or `$XDG_DATA_HOME/live-meeting-copilot/sessions.db`).
+  Override with `COPILOT_DB_PATH`; `:memory:` is supported for throwaway runs.
+- Same local tuning as OpenCode: WAL journal, `synchronous=NORMAL`,
+  `busy_timeout=5000`, foreign keys on, and owner-only (`0600`) file
+  permissions on the database and its WAL/SHM sidecars.
+- Each session stores its title, timestamps, model, brief documents, transcript
+  turns, speaker names, latest suggestions, wrap-up, elapsed duration, and the
+  associated OpenCode `sessionID`.
+- The client autosaves changed fields (debounced) while the meeting runs and
+  flushes on stop. On page load it restores the last opened session; the
+  **Saved sessions** panel lets you open or delete past sessions or start a new
+  one.
+- Reopening a session reuses its OpenCode `sessionID`, so OpenCode keeps serving
+  suggestions from the seeded context after a server restart. Use **Reload
+  context** to seed a fresh OpenCode session if it was removed outside the app.
 
 ## Pinned OpenCode wiring (tested)
 
@@ -125,9 +150,15 @@ Findings that shaped this implementation:
 | `POST /api/context` | Create/seed an OpenCode session from documents |
 | `POST /api/suggestions` | Transient suggestion call from recent turns |
 | `POST /api/summary` | Wrap-up: summary, decisions, actions, open questions |
+| `GET /api/sessions` | List saved meeting sessions (summary metadata) |
+| `POST /api/sessions` | Create a saved meeting session |
+| `GET /api/sessions/[id]` | Load a full saved meeting session |
+| `PATCH /api/sessions/[id]` | Update changed session fields |
+| `DELETE /api/sessions/[id]` | Delete a saved meeting session |
 
 Server-side limits: 8 documents, 50k chars per document, 120k chars total,
-150 turns per request, 30k transcript chars.
+150 turns per request, 30k transcript chars. Stored sessions can hold up to
+5,000 turns and 1M transcript chars.
 
 ## Smoke tests
 
@@ -156,13 +187,17 @@ app/
   api/suggestions/route.ts   # transient suggestions
   api/summary/route.ts       # wrap-up
   api/token/route.ts         # Deepgram token
+  api/sessions/route.ts      # list + create saved sessions
+  api/sessions/[id]/route.ts # load, autosave, delete a session
   components/ContextPanel.tsx
+  components/SessionsPanel.tsx
   components/SuggestionsPanel.tsx
-  page.tsx                   # audio, transcript, orchestration
+  page.tsx                   # audio, transcript, session restore/autosave
   globals.css
 lib/
   meeting.ts                 # shared types/helpers
   server/opencode.ts         # client, seeding, generate, parsing
+  server/sessionStore.ts     # local SQLite session store
   server/validate.ts         # request limits
 public/
   pcm-worklet.js
@@ -175,10 +210,12 @@ scripts/
 
 - Suggestions are drafts. They can be wrong or stale; check facts before
   repeating them to stakeholders.
-- Transcripts are not persisted. Refreshing the page loses the transcript; the
-  context documents are restored from localStorage.
+- Saved sessions live in local SQLite on this machine. Deleting a saved session
+  removes the app's transcript/notes but leaves the corresponding OpenCode
+  session in OpenCode's own history.
 - Each context reload creates a new OpenCode session. Old sessions remain in
-  OpenCode history.
+  OpenCode history. If an OpenCode session referenced by a saved meeting was
+  deleted outside the app, reload context for that meeting to seed a new one.
 - The transcript window sent to the model is capped. Older turns fall out; the
   brief remains available in session context.
 - Streaming diarization has no `speaker_confidence` and no `max_speakers` knob.
@@ -196,3 +233,5 @@ scripts/
   the demo also sends `KeepAlive` every 5 s.
 - Interim speaker labels can change. Only finalized words are committed to the
   transcript.
+- Session autosaves debounce for 600 ms, so a hard browser crash can lose at most
+  the last moment before the final flush on **Stop**.

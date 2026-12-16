@@ -11,6 +11,10 @@ export type TranscriptTurn = {
   end: number;
 };
 
+export type SessionTurn = TranscriptTurn & {
+  id: string;
+};
+
 export type SuggestionKind =
   | "question"
   | "talking_point"
@@ -18,6 +22,15 @@ export type SuggestionKind =
   | "action"
   | "fact"
   | "note";
+
+export const SUGGESTION_KINDS: SuggestionKind[] = [
+  "question",
+  "talking_point",
+  "risk",
+  "action",
+  "fact",
+  "note",
+];
 
 export type Suggestion = {
   kind: SuggestionKind;
@@ -38,6 +51,36 @@ export type ContextSession = {
   model: string;
   documents: Array<{ name: string; chars: number }>;
   chars: number;
+};
+
+export type MeetingSession = {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  model: string | null;
+  context: ContextSession | null;
+  documents: ContextDocument[];
+  turns: SessionTurn[];
+  names: Record<number, string>;
+  suggestions: Suggestion[];
+  summary: MeetingSummary | null;
+  lastSuggestedAt: number | null;
+  elapsed: number;
+};
+
+export type MeetingSessionSummary = {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  elapsed: number;
+  model: string | null;
+  turnCount: number;
+  wordCount: number;
+  documentCount: number;
+  hasSummary: boolean;
+  preview: string | null;
 };
 
 export const SUGGESTION_KIND_LABELS: Record<SuggestionKind, string> = {

@@ -288,8 +288,9 @@ export default function ContextPanel({
         </div>
 
         <p className="context-privacy">
-          Documents stay in this browser and are sent only to your local
-          OpenCode server. Nothing is written to disk by this app.
+          Documents stay in this browser until a meeting starts. Saved sessions
+          (briefs, transcripts, suggestions) are written to a local SQLite file
+          on this machine and sent only to your local OpenCode server.
         </p>
       </div>
     </section>

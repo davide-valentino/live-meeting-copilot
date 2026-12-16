@@ -12,7 +12,7 @@ import type {
   SuggestionKind,
   TranscriptTurn,
 } from "@/lib/meeting";
-import { countWords, formatClock } from "@/lib/meeting";
+import { countWords, formatClock, SUGGESTION_KINDS } from "@/lib/meeting";
 
 type Client = ReturnType<typeof OpenCode.make>;
 
@@ -275,15 +275,6 @@ function extractJsonObject(value: string): unknown {
   return null;
 }
 
-const VALID_KINDS: SuggestionKind[] = [
-  "question",
-  "talking_point",
-  "risk",
-  "action",
-  "fact",
-  "note",
-];
-
 function parseSuggestions(text: string, max: number): Suggestion[] {
   const data = extractJsonObject(text);
   const items =
@@ -299,7 +290,7 @@ function parseSuggestions(text: string, max: number): Suggestion[] {
       const body = typeof record.text === "string" ? record.text.trim() : "";
       if (!body) continue;
 
-      const kind = VALID_KINDS.includes(record.kind as SuggestionKind)
+      const kind = SUGGESTION_KINDS.includes(record.kind as SuggestionKind)
         ? (record.kind as SuggestionKind)
         : "note";
       const title =

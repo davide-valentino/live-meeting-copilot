@@ -5,12 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ContextDocument,
   ContextSession,
+  MeetingSession,
+  MeetingSessionSummary,
   MeetingSummary,
+  SessionTurn,
   Suggestion,
   TranscriptTurn,
 } from "@/lib/meeting";
 import { countWords, formatClock } from "@/lib/meeting";
 import ContextPanel from "./components/ContextPanel";
+import SessionsPanel from "./components/SessionsPanel";
 import SuggestionsPanel from "./components/SuggestionsPanel";
 
 const PALETTE = [
@@ -25,11 +29,62 @@ const PALETTE = [
 ];
 
 const STORAGE_KEY = "meeting-copilot-documents";
+const CURRENT_SESSION_KEY = "meeting-copilot-current-session";
 const MAX_DOCUMENTS = 8;
 const MAX_DOC_CHARS = 50_000;
 const MAX_CONTEXT_CHARS = 120_000;
+const SAVE_DEBOUNCE_MS = 600;
 
-type Turn = TranscriptTurn & { id: string };
+type Turn = SessionTurn;
+
+type SaveSnapshot = {
+  documents: ContextDocument[];
+  turns: Turn[];
+  names: Record<number, string>;
+  suggestions: Suggestion[];
+  summary: MeetingSummary | null;
+  context: ContextSession | null;
+  model: string | null;
+  lastSuggestedAt: number | null;
+  elapsed: number;
+};
+
+type SaveFieldKey = keyof SaveSnapshot;
+type SnapshotFields = Record<SaveFieldKey, string>;
+
+const SAVE_FIELD_KEYS: SaveFieldKey[] = [
+  "documents",
+  "turns",
+  "names",
+  "suggestions",
+  "summary",
+  "context",
+  "model",
+  "lastSuggestedAt",
+  "elapsed",
+];
+
+function normalizeSnapshot(snapshot: SaveSnapshot): SaveSnapshot {
+  return {
+    ...snapshot,
+    elapsed: Math.round(Math.max(0, snapshot.elapsed) * 10) / 10,
+  };
+}
+
+function snapshotFields(snapshot: SaveSnapshot): SnapshotFields {
+  const normalized = normalizeSnapshot(snapshot);
+  return {
+    documents: JSON.stringify(normalized.documents),
+    turns: JSON.stringify(normalized.turns),
+    names: JSON.stringify(normalized.names),
+    suggestions: JSON.stringify(normalized.suggestions),
+    summary: JSON.stringify(normalized.summary),
+    context: JSON.stringify(normalized.context),
+    model: JSON.stringify(normalized.model),
+    lastSuggestedAt: JSON.stringify(normalized.lastSuggestedAt),
+    elapsed: String(normalized.elapsed),
+  };
+}
 
 type DeepgramWord = {
   word: string;
@@ -114,6 +169,13 @@ export default function Home() {
   const [summaryStatus, setSummaryStatus] = useState<SummaryStatus>("idle");
   const [summaryError, setSummaryError] = useState<string | null>(null);
 
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<MeetingSessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   const wsRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -133,6 +195,16 @@ export default function Home() {
   const namesRef = useRef<Record<number, string>>({});
   const documentsRef = useRef<ContextDocument[]>([]);
   const contextRef = useRef<ContextSession | null>(null);
+  const suggestionsRef = useRef<Suggestion[]>([]);
+  const summaryRef = useRef<MeetingSummary | null>(null);
+  const lastSuggestedAtRef = useRef<number | null>(null);
+  const modelLabelRef = useRef<string | null>(null);
+  const loadedSignatureRef = useRef<string | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const baseElapsedRef = useRef(0);
+  const savedFieldsRef = useRef<Partial<SnapshotFields>>({});
+  const saveTimerRef = useRef<number | null>(null);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const suggestingRef = useRef(false);
   const lastSuggestedWordsRef = useRef(0);
 
@@ -151,6 +223,26 @@ export default function Home() {
   useEffect(() => {
     contextRef.current = context;
   }, [context]);
+
+  useEffect(() => {
+    suggestionsRef.current = suggestions;
+  }, [suggestions]);
+
+  useEffect(() => {
+    summaryRef.current = summary;
+  }, [summary]);
+
+  useEffect(() => {
+    lastSuggestedAtRef.current = lastSuggestedAt;
+  }, [lastSuggestedAt]);
+
+  useEffect(() => {
+    modelLabelRef.current = modelLabel;
+  }, [modelLabel]);
+
+  useEffect(() => {
+    loadedSignatureRef.current = loadedSignature;
+  }, [loadedSignature]);
 
   useEffect(() => {
     try {
@@ -193,7 +285,9 @@ export default function Home() {
         };
         if (cancelled) return;
         setOpenCodeOk(payload.ok === true);
-        if (payload.model) setModelLabel(payload.model);
+        if (payload.model) {
+          setModelLabel((previous) => previous ?? payload.model ?? null);
+        }
       })
       .catch(() => {
         if (!cancelled) setOpenCodeOk(false);
@@ -203,6 +297,439 @@ export default function Home() {
       cancelled = true;
     };
   }, []);
+
+  const currentElapsed = useCallback((): number => {
+    if (startedAtRef.current > 0) {
+      return (
+        baseElapsedRef.current +
+        Math.max(0, (Date.now() - startedAtRef.current) / 1000)
+      );
+    }
+    return baseElapsedRef.current;
+  }, []);
+
+  const persistSnapshot = useCallback(
+    async (overrides?: { elapsed?: number }): Promise<void> => {
+      const id = sessionIdRef.current;
+      if (!id) return;
+
+      const snapshot = normalizeSnapshot({
+        documents: documentsRef.current,
+        turns: turnsRef.current,
+        names: namesRef.current,
+        suggestions: suggestionsRef.current,
+        summary: summaryRef.current,
+        context: contextRef.current,
+        model: modelLabelRef.current,
+        lastSuggestedAt: lastSuggestedAtRef.current,
+        elapsed: overrides?.elapsed ?? currentElapsed(),
+      });
+      const fields = snapshotFields(snapshot);
+      const previous = savedFieldsRef.current;
+      const patch: Partial<Record<SaveFieldKey, unknown>> = {};
+      const nextSaved: Partial<SnapshotFields> = { ...previous };
+
+      for (const key of SAVE_FIELD_KEYS) {
+        if (previous[key] !== fields[key]) {
+          patch[key] = snapshot[key];
+          nextSaved[key] = fields[key];
+        }
+      }
+      if (Object.keys(patch).length === 0) return;
+
+      try {
+        const response = await fetch(
+          `/api/sessions/${encodeURIComponent(id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          },
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          summary?: MeetingSessionSummary;
+          error?: string;
+        };
+
+        if (!response.ok) {
+          throw new Error(
+            payload.error || "Could not save the meeting session.",
+          );
+        }
+        if (sessionIdRef.current !== id) return;
+
+        savedFieldsRef.current = nextSaved;
+        setSaveError(null);
+
+        if (payload.summary) {
+          const updatedSummary = payload.summary;
+          setSessions((previousList) => {
+            const next = previousList.filter(
+              (item) => item.id !== updatedSummary.id,
+            );
+            next.push(updatedSummary);
+            next.sort(
+              (a, b) =>
+                b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
+            );
+            return next;
+          });
+        }
+      } catch (cause) {
+        if (sessionIdRef.current === id) {
+          setSaveError(
+            cause instanceof Error
+              ? cause.message
+              : "Could not save the meeting session.",
+          );
+        }
+      }
+    },
+    [currentElapsed],
+  );
+
+  const enqueueSave = useCallback(
+    (overrides?: { elapsed?: number }): Promise<void> => {
+      saveChainRef.current = saveChainRef.current
+        .then(() => persistSnapshot(overrides))
+        .catch(() => undefined);
+      return saveChainRef.current;
+    },
+    [persistSnapshot],
+  );
+
+  const clearSaveTimer = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSave = useCallback(() => {
+    clearSaveTimer();
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void enqueueSave();
+    }, SAVE_DEBOUNCE_MS);
+  }, [clearSaveTimer, enqueueSave]);
+
+  const flushSave = useCallback(
+    async (overrides?: { elapsed?: number }): Promise<void> => {
+      clearSaveTimer();
+      await enqueueSave(overrides);
+    },
+    [clearSaveTimer, enqueueSave],
+  );
+
+  const resetWorkspace = useCallback(() => {
+    clearSaveTimer();
+    sessionIdRef.current = null;
+    setSessionId(null);
+    try {
+      window.localStorage.setItem(CURRENT_SESSION_KEY, "");
+    } catch {
+      // Ignore local storage failures.
+    }
+
+    turnsRef.current = [];
+    setTurns([]);
+    namesRef.current = {};
+    setNames({});
+    contextRef.current = null;
+    setContext(null);
+    loadedSignatureRef.current = null;
+    setLoadedSignature(null);
+    setContextStatus("idle");
+    setContextError(null);
+    suggestionsRef.current = [];
+    setSuggestions([]);
+    setSuggestStatus("idle");
+    setSuggestError(null);
+    setSuggestionNote(null);
+    lastSuggestedAtRef.current = null;
+    setLastSuggestedAt(null);
+    summaryRef.current = null;
+    setSummary(null);
+    setSummaryStatus("idle");
+    setSummaryError(null);
+    setError(null);
+    setInterim([]);
+    baseElapsedRef.current = 0;
+    startedAtRef.current = 0;
+    setElapsed(0);
+    turnIdRef.current = 0;
+    finalSignaturesRef.current = [];
+    lastSuggestedWordsRef.current = 0;
+    stoppingRef.current = false;
+    savedFieldsRef.current = {};
+    setSaveError(null);
+    setStatus("idle");
+  }, [clearSaveTimer]);
+
+  const openSession = useCallback(
+    async (id: string): Promise<void> => {
+      setOpeningSessionId(id);
+      setSessionsError(null);
+
+      try {
+        if (sessionIdRef.current) {
+          await flushSave();
+        }
+        clearSaveTimer();
+
+        const response = await fetch(
+          `/api/sessions/${encodeURIComponent(id)}`,
+          { cache: "no-store" },
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          session?: MeetingSession;
+          error?: string;
+        };
+
+        if (!response.ok) {
+          if (response.status === 404) {
+            setSessions((previous) =>
+              previous.filter((item) => item.id !== id),
+            );
+          }
+          throw new Error(payload.error || "Could not open the saved session.");
+        }
+        const session = payload.session;
+        if (!session) {
+          throw new Error("The saved session is missing data.");
+        }
+
+        clearSaveTimer();
+        sessionIdRef.current = session.id;
+        setSessionId(session.id);
+        try {
+          window.localStorage.setItem(CURRENT_SESSION_KEY, session.id);
+        } catch {
+          // Ignore local storage failures.
+        }
+
+        documentsRef.current = session.documents;
+        setDocuments(session.documents);
+        turnsRef.current = session.turns;
+        setTurns(session.turns);
+        let nextTurnId = 0;
+        for (const turn of session.turns) {
+          const match = /^turn-(\d+)$/.exec(turn.id);
+          if (match) nextTurnId = Math.max(nextTurnId, Number(match[1]) + 1);
+        }
+        turnIdRef.current = Math.max(turnIdRef.current, nextTurnId);
+
+        namesRef.current = session.names;
+        setNames(session.names);
+        contextRef.current = session.context;
+        setContext(session.context);
+        const signature = session.context
+          ? docSignature(session.documents)
+          : null;
+        loadedSignatureRef.current = signature;
+        setLoadedSignature(signature);
+        setContextStatus(session.context ? "ready" : "idle");
+        setContextError(null);
+
+        const model = session.model ?? session.context?.model ?? null;
+        modelLabelRef.current = model;
+        setModelLabel(model);
+
+        suggestionsRef.current = session.suggestions;
+        setSuggestions(session.suggestions);
+        setSuggestStatus(session.suggestions.length > 0 ? "ready" : "idle");
+        setSuggestError(null);
+        setSuggestionNote(null);
+        lastSuggestedAtRef.current = session.lastSuggestedAt;
+        setLastSuggestedAt(session.lastSuggestedAt);
+
+        summaryRef.current = session.summary;
+        setSummary(session.summary);
+        setSummaryStatus(session.summary ? "ready" : "idle");
+        setSummaryError(null);
+
+        baseElapsedRef.current = session.elapsed;
+        startedAtRef.current = 0;
+        setElapsed(session.elapsed);
+        setError(null);
+        setInterim([]);
+        setSaveError(null);
+        lastSuggestedWordsRef.current = session.turns.reduce(
+          (total, turn) => total + countWords(turn.text),
+          0,
+        );
+        finalSignaturesRef.current = [];
+        stoppingRef.current = false;
+        setStatus("idle");
+
+        savedFieldsRef.current = snapshotFields({
+          documents: session.documents,
+          turns: session.turns,
+          names: session.names,
+          suggestions: session.suggestions,
+          summary: session.summary,
+          context: session.context,
+          model,
+          lastSuggestedAt: session.lastSuggestedAt,
+          elapsed: session.elapsed,
+        });
+      } catch (cause) {
+        setSessionsError(
+          cause instanceof Error
+            ? cause.message
+            : "Could not open the saved session.",
+        );
+      } finally {
+        setOpeningSessionId(null);
+      }
+    },
+    [clearSaveTimer, flushSave],
+  );
+
+  const startNewSession = useCallback(async () => {
+    if (sessionIdRef.current) {
+      await flushSave();
+    }
+    resetWorkspace();
+    setSessionsError(null);
+  }, [flushSave, resetWorkspace]);
+
+  const handleDeleteSession = useCallback(
+    async (id: string) => {
+      const confirmed = window.confirm(
+        "Delete this saved session? Its transcript and notes are removed from this app; the OpenCode session stays in OpenCode history.",
+      );
+      if (!confirmed) return;
+
+      setSessionsError(null);
+      try {
+        const response = await fetch(
+          `/api/sessions/${encodeURIComponent(id)}`,
+          { method: "DELETE" },
+        );
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        if (!response.ok) {
+          throw new Error(
+            payload.error || "Could not delete the saved session.",
+          );
+        }
+
+        setSessions((previous) => previous.filter((item) => item.id !== id));
+        if (sessionIdRef.current === id) {
+          resetWorkspace();
+        } else {
+          try {
+            if (window.localStorage.getItem(CURRENT_SESSION_KEY) === id) {
+              window.localStorage.removeItem(CURRENT_SESSION_KEY);
+            }
+          } catch {
+            // Ignore local storage failures.
+          }
+        }
+      } catch (cause) {
+        setSessionsError(
+          cause instanceof Error
+            ? cause.message
+            : "Could not delete the saved session.",
+        );
+      }
+    },
+    [resetWorkspace],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setSessionsLoading(true);
+
+    fetch("/api/sessions", { cache: "no-store" })
+      .then(async (response) => {
+        const payload = (await response.json().catch(() => ({}))) as {
+          sessions?: MeetingSessionSummary[];
+          error?: string;
+        };
+        if (!response.ok) {
+          throw new Error(
+            payload.error || "Could not load saved sessions.",
+          );
+        }
+        return Array.isArray(payload.sessions) ? payload.sessions : [];
+      })
+      .then(async (list) => {
+        if (cancelled) return;
+        setSessions(list);
+
+        let stored: string | null = null;
+        try {
+          stored = window.localStorage.getItem(CURRENT_SESSION_KEY);
+        } catch {
+          // Ignore local storage failures.
+        }
+        if (stored === "") return;
+
+        const target = stored
+          ? list.find((item) => item.id === stored) ?? list[0]
+          : list[0];
+        if (target && !cancelled) {
+          await openSession(target.id);
+        }
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setSessionsError(
+            cause instanceof Error
+              ? cause.message
+              : "Could not load saved sessions.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSessionsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openSession]);
+
+  useEffect(() => {
+    if (!sessionId || openingSessionId) return;
+
+    const fields = snapshotFields({
+      documents,
+      turns,
+      names,
+      suggestions,
+      summary,
+      context,
+      model: modelLabel,
+      lastSuggestedAt,
+      elapsed: currentElapsed(),
+    });
+    const previous = savedFieldsRef.current;
+    const changed = SAVE_FIELD_KEYS.some((key) => previous[key] !== fields[key]);
+    if (changed) scheduleSave();
+  }, [
+    sessionId,
+    openingSessionId,
+    documents,
+    turns,
+    names,
+    suggestions,
+    summary,
+    context,
+    modelLabel,
+    lastSuggestedAt,
+    currentElapsed,
+    scheduleSave,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      clearSaveTimer();
+    };
+  }, [clearSaveTimer]);
 
   const speakers = useMemo(() => {
     const seen = new Set<number>();
@@ -330,18 +857,30 @@ export default function Home() {
       }
 
       const session = payload as ContextSession;
+      contextRef.current = session;
       setContext(session);
-      setLoadedSignature(docSignature(docs));
+      const signature = docSignature(docs);
+      loadedSignatureRef.current = signature;
+      setLoadedSignature(signature);
       setContextStatus("ready");
+      modelLabelRef.current = session.model;
       setModelLabel(session.model);
       setOpenCodeOk(true);
+      suggestionsRef.current = [];
       setSuggestions([]);
+      setSuggestStatus("idle");
+      summaryRef.current = null;
       setSummary(null);
+      setSummaryStatus("idle");
+      setSummaryError(null);
       setSuggestionNote(null);
+      lastSuggestedAtRef.current = null;
       setLastSuggestedAt(null);
       lastSuggestedWordsRef.current = 0;
     } catch (cause) {
+      contextRef.current = null;
       setContext(null);
+      loadedSignatureRef.current = null;
       setLoadedSignature(null);
       setContextStatus("error");
       setContextError(
@@ -460,6 +999,84 @@ export default function Home() {
     }
   }, []);
 
+  const freezeElapsed = useCallback((): number => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (startedAtRef.current > 0) {
+      const finalElapsed =
+        baseElapsedRef.current +
+        Math.max(0, (Date.now() - startedAtRef.current) / 1000);
+      baseElapsedRef.current = finalElapsed;
+      startedAtRef.current = 0;
+      setElapsed(finalElapsed);
+      return finalElapsed;
+    }
+    return baseElapsedRef.current;
+  }, []);
+
+  const ensureSession = useCallback(async (): Promise<string> => {
+    if (sessionIdRef.current) return sessionIdRef.current;
+
+    const docs = documentsRef.current;
+    const context = contextRef.current;
+    const model = modelLabelRef.current ?? context?.model ?? null;
+    const title = docs[0]?.name
+      ? `Meeting: ${docs[0].name}`
+      : `Meeting ${new Date().toLocaleString()}`;
+    const elapsed = Math.round(Math.max(0, currentElapsed()) * 10) / 10;
+    const snapshot = {
+      documents: docs,
+      turns: turnsRef.current,
+      names: namesRef.current,
+      suggestions: suggestionsRef.current,
+      summary: summaryRef.current,
+      context,
+      model,
+      lastSuggestedAt: lastSuggestedAtRef.current,
+      elapsed,
+    };
+
+    const response = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, ...snapshot }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      session?: MeetingSession;
+      summary?: MeetingSessionSummary;
+      error?: string;
+    };
+    if (!response.ok) {
+      throw new Error(payload.error || "Could not create the meeting session.");
+    }
+    const created = payload.session;
+    const summaryRow = payload.summary;
+    if (!created || !summaryRow) {
+      throw new Error("The session store returned an incomplete response.");
+    }
+
+    sessionIdRef.current = created.id;
+    setSessionId(created.id);
+    setSessions((previous) => {
+      const next = previous.filter((item) => item.id !== summaryRow.id);
+      next.push(summaryRow);
+      next.sort(
+        (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
+      );
+      return next;
+    });
+    try {
+      window.localStorage.setItem(CURRENT_SESSION_KEY, created.id);
+    } catch {
+      // Ignore local storage failures.
+    }
+    savedFieldsRef.current = snapshotFields(snapshot);
+    setSaveError(null);
+    return created.id;
+  }, [currentElapsed]);
+
   const stop = useCallback(async () => {
     if (stoppingRef.current) return;
     stoppingRef.current = true;
@@ -476,10 +1093,12 @@ export default function Home() {
 
     wsRef.current = null;
     await cleanupAudio();
+    const finalElapsed = freezeElapsed();
+    await flushSave({ elapsed: finalElapsed });
     setInterim([]);
     setStatus("idle");
     stoppingRef.current = false;
-  }, [cleanupAudio]);
+  }, [cleanupAudio, flushSave, freezeElapsed]);
 
   const start = useCallback(async () => {
     if (status === "connecting" || status === "live" || status === "stopping") {
@@ -487,25 +1106,12 @@ export default function Home() {
     }
 
     setError(null);
-    setTurns([]);
     setInterim([]);
-    setNames({});
-    setElapsed(0);
     setStatus("connecting");
-    setSuggestions([]);
-    setSuggestStatus("idle");
     setSuggestError(null);
-    setSuggestionNote(null);
-    setLastSuggestedAt(null);
-    setSummary(null);
-    setSummaryStatus("idle");
     setSummaryError(null);
-    setContext(null);
-    setLoadedSignature(null);
-    setContextStatus("idle");
     setContextError(null);
     finalSignaturesRef.current = [];
-    lastSuggestedWordsRef.current = 0;
     stoppingRef.current = false;
 
     try {
@@ -550,6 +1156,8 @@ export default function Home() {
         );
       }
 
+      await ensureSession();
+
       const sampleRate = Math.round(audioContext.sampleRate);
       const scheme = tokenPayload.scheme === "token" ? "token" : "bearer";
       const params = new URLSearchParams({
@@ -577,10 +1185,13 @@ export default function Home() {
       socket.onopen = () => {
         startedAtRef.current = Date.now();
         setStatus("live");
-        setElapsed(0);
+        setElapsed(baseElapsedRef.current);
 
         timerRef.current = window.setInterval(() => {
-          setElapsed((Date.now() - startedAtRef.current) / 1000);
+          setElapsed(
+            baseElapsedRef.current +
+              (Date.now() - startedAtRef.current) / 1000,
+          );
         }, 500);
 
         keepAliveRef.current = window.setInterval(() => {
@@ -589,7 +1200,14 @@ export default function Home() {
           }
         }, 5000);
 
-        void prepareContext(documentsRef.current);
+        const docs = documentsRef.current;
+        const existingContext = contextRef.current;
+        if (
+          !existingContext ||
+          loadedSignatureRef.current !== docSignature(docs)
+        ) {
+          void prepareContext(docs);
+        }
       };
 
       socket.onmessage = (event) => {
@@ -624,6 +1242,8 @@ export default function Home() {
       socket.onclose = (event) => {
         wsRef.current = null;
         void cleanupAudio();
+        const finalElapsed = freezeElapsed();
+        void flushSave({ elapsed: finalElapsed });
         setInterim([]);
 
         if (stoppingRef.current) {
@@ -650,6 +1270,10 @@ export default function Home() {
       };
     } catch (cause) {
       await cleanupAudio();
+      const finalElapsed = freezeElapsed();
+      if (sessionIdRef.current) {
+        await flushSave({ elapsed: finalElapsed });
+      }
       setStatus("error");
       setError(
         cause instanceof Error
@@ -657,7 +1281,15 @@ export default function Home() {
           : "Could not start the microphone stream.",
       );
     }
-  }, [cleanupAudio, handleResult, prepareContext, status]);
+  }, [
+    cleanupAudio,
+    ensureSession,
+    flushSave,
+    freezeElapsed,
+    handleResult,
+    prepareContext,
+    status,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -852,7 +1484,13 @@ export default function Home() {
             onClick={isLive ? stop : start}
             disabled={isBusy}
           >
-            {isLive ? "Stop" : isBusy ? "Please wait" : "Start listening"}
+            {isLive
+              ? "Stop"
+              : isBusy
+                ? "Please wait"
+                : turns.length > 0
+                  ? "Resume listening"
+                  : "Start listening"}
           </button>
         </div>
       </header>
@@ -869,6 +1507,25 @@ export default function Home() {
 
       <div className="workspace">
         <aside className="left-column">
+          <SessionsPanel
+            sessions={sessions}
+            activeId={sessionId}
+            loading={sessionsLoading}
+            openingId={openingSessionId}
+            error={sessionsError}
+            saveError={saveError}
+            disabled={
+              status === "connecting" ||
+              status === "live" ||
+              status === "stopping" ||
+              sessionsLoading ||
+              openingSessionId !== null
+            }
+            onOpen={(id) => void openSession(id)}
+            onNew={() => void startNewSession()}
+            onDelete={(id) => void handleDeleteSession(id)}
+          />
+
           <ContextPanel
             documents={documents}
             onAddFiles={(files) => void addFiles(files)}
@@ -1066,6 +1723,7 @@ export default function Home() {
         <span>
           Audio goes to Deepgram with a short-lived token. Briefs and
           transcripts go to your local OpenCode server and its configured model.
+          Sessions are saved locally in SQLite on this machine.
         </span>
         <a
           href="https://developers.deepgram.com/docs/diarization"

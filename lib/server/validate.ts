@@ -1,4 +1,13 @@
-import type { ContextDocument, TranscriptTurn } from "@/lib/meeting";
+import type {
+  ContextDocument,
+  ContextSession,
+  MeetingSummary,
+  SessionTurn,
+  Suggestion,
+  SuggestionKind,
+  TranscriptTurn,
+} from "@/lib/meeting";
+import { SUGGESTION_KINDS } from "@/lib/meeting";
 
 export class BadRequestError extends Error {}
 
@@ -8,6 +17,15 @@ const MAX_CONTEXT_CHARS = 120_000;
 const MAX_TURNS = 150;
 const MAX_TURN_CHARS = 2_000;
 const MAX_TRANSCRIPT_CHARS = 30_000;
+const MAX_STORED_TURNS = 5_000;
+const MAX_STORED_TRANSCRIPT_CHARS = 1_000_000;
+const MAX_STORED_SUGGESTIONS = 20;
+const MAX_SUMMARY_CHARS = 8_000;
+const MAX_SUMMARY_ITEMS = 20;
+const MAX_SUMMARY_ITEM_CHARS = 500;
+const MAX_TITLE_CHARS = 120;
+const MAX_MODEL_CHARS = 200;
+const MAX_ELAPSED_SECONDS = 7 * 24 * 60 * 60;
 
 export function parseDocuments(value: unknown): ContextDocument[] {
   if (value === undefined || value === null) return [];
@@ -126,4 +144,198 @@ export function parseNames(value: unknown): Record<number, string> {
     if (name) names[speaker] = name;
   }
   return names;
+}
+
+export function parseMeetingSessionID(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{8,80}$/.test(value)) {
+    throw new BadRequestError("Session id is missing or invalid.");
+  }
+  return value;
+}
+
+export function parseSessionTitle(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    throw new BadRequestError("title must be a string.");
+  }
+  const title = value.trim().slice(0, MAX_TITLE_CHARS);
+  return title || undefined;
+}
+
+export function parseStoredTurns(value: unknown): SessionTurn[] {
+  if (!Array.isArray(value)) {
+    throw new BadRequestError("turns must be an array.");
+  }
+  if (value.length > MAX_STORED_TURNS) {
+    throw new BadRequestError(
+      `At most ${MAX_STORED_TURNS} transcript turns can be stored.`,
+    );
+  }
+
+  const turns: SessionTurn[] = [];
+  let total = 0;
+
+  for (const [index, item] of value.entries()) {
+    if (!item || typeof item !== "object") {
+      throw new BadRequestError(`Turn ${index + 1} is invalid.`);
+    }
+
+    const record = item as Record<string, unknown>;
+    const speaker = Number(record.speaker);
+    if (!Number.isInteger(speaker) || speaker < 0 || speaker > 99) {
+      throw new BadRequestError(`Turn ${index + 1} has an invalid speaker.`);
+    }
+
+    const text = typeof record.text === "string" ? record.text.trim() : "";
+    if (!text) continue;
+
+    const clipped = text.slice(0, MAX_TURN_CHARS);
+    total += clipped.length;
+    if (total > MAX_STORED_TRANSCRIPT_CHARS) {
+      throw new BadRequestError(
+        `Transcript is too large (max ${MAX_STORED_TRANSCRIPT_CHARS} characters).`,
+      );
+    }
+
+    const start = Number(record.start);
+    const end = Number(record.end);
+    const id =
+      typeof record.id === "string" && record.id.trim()
+        ? record.id.trim().slice(0, 80)
+        : `turn-${index}`;
+
+    turns.push({
+      id,
+      speaker,
+      text: clipped,
+      start: Number.isFinite(start) ? start : 0,
+      end: Number.isFinite(end) ? end : Number.isFinite(start) ? start : 0,
+    });
+  }
+
+  return turns;
+}
+
+export function parseStoredSuggestions(value: unknown): Suggestion[] {
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new BadRequestError("suggestions must be an array.");
+  }
+  if (value.length > MAX_STORED_SUGGESTIONS) {
+    throw new BadRequestError(
+      `At most ${MAX_STORED_SUGGESTIONS} suggestions can be stored.`,
+    );
+  }
+
+  const suggestions: Suggestion[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const text = typeof record.text === "string" ? record.text.trim().slice(0, 600) : "";
+    if (!text) continue;
+
+    const kind = SUGGESTION_KINDS.includes(record.kind as SuggestionKind)
+      ? (record.kind as SuggestionKind)
+      : "note";
+    const title =
+      typeof record.title === "string" && record.title.trim()
+        ? record.title.trim().slice(0, 120)
+        : "Suggestion";
+    const source =
+      typeof record.source === "string" && record.source.trim()
+        ? record.source.trim().slice(0, 120)
+        : undefined;
+
+    suggestions.push({ kind, title, text, ...(source ? { source } : {}) });
+  }
+  return suggestions;
+}
+
+export function parseStoredSummary(value: unknown): MeetingSummary | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new BadRequestError("summary must be an object or null.");
+  }
+
+  const record = value as Record<string, unknown>;
+  const list = (input: unknown): string[] =>
+    Array.isArray(input)
+      ? input
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => entry.trim().slice(0, MAX_SUMMARY_ITEM_CHARS))
+          .filter(Boolean)
+          .slice(0, MAX_SUMMARY_ITEMS)
+      : [];
+
+  return {
+    summary:
+      typeof record.summary === "string"
+        ? record.summary.trim().slice(0, MAX_SUMMARY_CHARS)
+        : "",
+    decisions: list(record.decisions),
+    actions: list(record.actions),
+    openQuestions: list(record.openQuestions ?? record.open_questions),
+  };
+}
+
+export function parseStoredContext(value: unknown): ContextSession | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new BadRequestError("context must be an object or null.");
+  }
+
+  const record = value as Record<string, unknown>;
+  const sessionID = parseSessionID(record.sessionID);
+  const model = typeof record.model === "string" ? record.model.trim().slice(0, MAX_MODEL_CHARS) : "";
+  if (!model) {
+    throw new BadRequestError("context.model is missing or invalid.");
+  }
+
+  const rawDocuments = Array.isArray(record.documents)
+    ? record.documents.slice(0, MAX_DOCUMENTS)
+    : [];
+  const documents: Array<{ name: string; chars: number }> = [];
+  for (const entry of rawDocuments) {
+    if (!entry || typeof entry !== "object") continue;
+    const doc = entry as Record<string, unknown>;
+    const name = typeof doc.name === "string" ? doc.name.trim().slice(0, 120) : "";
+    if (!name) continue;
+    const chars = Number(doc.chars);
+    documents.push({
+      name,
+      chars: Number.isFinite(chars) && chars >= 0 ? Math.floor(chars) : 0,
+    });
+  }
+
+  const rawChars = Number(record.chars);
+  const chars =
+    Number.isFinite(rawChars) && rawChars >= 0
+      ? Math.floor(rawChars)
+      : documents.reduce((total, document) => total + document.chars, 0);
+
+  return { sessionID, model, documents, chars };
+}
+
+export function parseModelLabel(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new BadRequestError("model must be a string or null.");
+  }
+  const model = value.trim().slice(0, MAX_MODEL_CHARS);
+  return model || null;
+}
+
+export function parseElapsed(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new BadRequestError("elapsed must be a non-negative number.");
+  }
+  return Math.min(value, MAX_ELAPSED_SECONDS);
+}
+
+export function parseLastSuggestedAt(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new BadRequestError("lastSuggestedAt must be a timestamp or null.");
+  }
+  return Math.floor(value);
 }
