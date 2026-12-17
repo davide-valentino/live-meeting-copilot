@@ -294,15 +294,19 @@ function buildSuggestionPrompt(
     "",
     "TASK",
     `Propose up to ${max} contributions the user could make right now in this meeting.`,
-    "Prefer concrete questions, relevant facts from the brief, risks, or next actions.",
+    "First, check the latest transcript turns for any unanswered or hanging question directed at the room or user. If one exists, make your first suggestion kind \"answer\" with \"anchor\" quoting the question.",
+    "Otherwise, prefer concrete questions, relevant facts from the brief, risks, or next actions.",
     "Do not repeat a point that was just made. If nothing useful applies, return an empty list.",
     "",
     "Return ONLY valid JSON, with no markdown fence or commentary:",
-    '{"suggestions":[{"kind":"question|talking_point|risk|action|fact","title":"short title","text":"what to say or do, max 2 sentences","source":"document name or transcript"}]}',
+    '{"suggestions":[{"kind":"answer|question|talking_point|risk|action|fact","title":"short title","anchor":"short trigger quote or hanging question from transcript (optional)","say":"verbatim 1-2 sentence spoken line in natural first-person speech","ref":["short reference fact, ID, date, or number"],"source":"document name or transcript"}]}',
     "",
     "RULES",
     "- Maximum 3 suggestions.",
-    "- Titles: at most 8 words. Text: at most 45 words.",
+    "- Titles: at most 8 words.",
+    "- \"say\": at most 40 words. Write ONLY the exact words the user can read aloud verbatim in first-person conversational speech. Never include meta-advice (e.g. do NOT write \"Worth saying...\" or \"Before walking tickets:\").",
+    "- \"ref\": 1 to 4 short scannable bullets (numbers, ticket IDs, dates, constraints) backing up \"say\". Keep each under 12 words; omit if none apply.",
+    "- \"anchor\": short verbatim snippet from the latest transcript turn when replying to a hanging question or specific remark.",
     "- Use only facts present in the meeting context or transcript.",
     "- Include a source document name when the suggestion relies on the brief; otherwise use \"transcript\".",
   ].join("\n");
@@ -360,7 +364,12 @@ function parseSuggestions(text: string, max: number): Suggestion[] {
     for (const item of items) {
       if (!item || typeof item !== "object") continue;
       const record = item as Record<string, unknown>;
-      const body = typeof record.text === "string" ? record.text.trim() : "";
+      const say =
+        typeof record.say === "string" && record.say.trim()
+          ? record.say.trim().slice(0, 600)
+          : undefined;
+      const rawText = typeof record.text === "string" ? record.text.trim() : "";
+      const body = rawText || say || "";
       if (!body) continue;
 
       const kind = SUGGESTION_KINDS.includes(record.kind as SuggestionKind)
@@ -370,12 +379,31 @@ function parseSuggestions(text: string, max: number): Suggestion[] {
         typeof record.title === "string" && record.title.trim()
           ? record.title.trim().slice(0, 120)
           : "Suggestion";
+      const anchor =
+        typeof record.anchor === "string" && record.anchor.trim()
+          ? record.anchor.trim().slice(0, 200)
+          : undefined;
+      const ref = Array.isArray(record.ref)
+        ? record.ref
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((entry) => entry.trim().slice(0, 160))
+            .filter(Boolean)
+            .slice(0, 5)
+        : undefined;
       const source =
         typeof record.source === "string" && record.source.trim()
           ? record.source.trim().slice(0, 120)
           : undefined;
 
-      parsed.push({ kind, title, text: body.slice(0, 600), source });
+      parsed.push({
+        kind,
+        title,
+        text: body.slice(0, 600),
+        ...(say ? { say } : {}),
+        ...(ref && ref.length > 0 ? { ref } : {}),
+        ...(anchor ? { anchor } : {}),
+        ...(source ? { source } : {}),
+      });
       if (parsed.length >= max) break;
     }
     if (parsed.length > 0) return parsed;

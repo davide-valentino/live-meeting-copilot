@@ -231,7 +231,13 @@ export function parseStoredSuggestions(value: unknown): Suggestion[] {
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
-    const text = typeof record.text === "string" ? record.text.trim().slice(0, 600) : "";
+    const say =
+      typeof record.say === "string" && record.say.trim()
+        ? record.say.trim().slice(0, 600)
+        : undefined;
+    const rawText =
+      typeof record.text === "string" ? record.text.trim().slice(0, 600) : "";
+    const text = rawText || say || "";
     if (!text) continue;
 
     const kind = SUGGESTION_KINDS.includes(record.kind as SuggestionKind)
@@ -241,12 +247,31 @@ export function parseStoredSuggestions(value: unknown): Suggestion[] {
       typeof record.title === "string" && record.title.trim()
         ? record.title.trim().slice(0, 120)
         : "Suggestion";
+    const anchor =
+      typeof record.anchor === "string" && record.anchor.trim()
+        ? record.anchor.trim().slice(0, 200)
+        : undefined;
+    const ref = Array.isArray(record.ref)
+      ? record.ref
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => entry.trim().slice(0, 160))
+          .filter(Boolean)
+          .slice(0, 5)
+      : undefined;
     const source =
       typeof record.source === "string" && record.source.trim()
         ? record.source.trim().slice(0, 120)
         : undefined;
 
-    suggestions.push({ kind, title, text, ...(source ? { source } : {}) });
+    suggestions.push({
+      kind,
+      title,
+      text,
+      ...(say ? { say } : {}),
+      ...(ref && ref.length > 0 ? { ref } : {}),
+      ...(anchor ? { anchor } : {}),
+      ...(source ? { source } : {}),
+    });
   }
   return suggestions;
 }

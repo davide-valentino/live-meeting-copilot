@@ -16,6 +16,7 @@ export type SessionTurn = TranscriptTurn & {
 };
 
 export type SuggestionKind =
+  | "answer"
   | "question"
   | "talking_point"
   | "risk"
@@ -24,6 +25,7 @@ export type SuggestionKind =
   | "note";
 
 export const SUGGESTION_KINDS: SuggestionKind[] = [
+  "answer",
   "question",
   "talking_point",
   "risk",
@@ -36,6 +38,9 @@ export type Suggestion = {
   kind: SuggestionKind;
   title: string;
   text: string;
+  say?: string;
+  ref?: string[];
+  anchor?: string;
   source?: string;
 };
 
@@ -90,6 +95,7 @@ export type MeetingSessionSummary = {
 };
 
 export const SUGGESTION_KIND_LABELS: Record<SuggestionKind, string> = {
+  answer: "Answer",
   question: "Ask",
   talking_point: "Talking point",
   risk: "Risk",

@@ -30,6 +30,7 @@ type Props = {
 };
 
 const KIND_COLORS: Record<SuggestionKind, string> = {
+  answer: "#fbbf24",
   question: "#5b9dff",
   talking_point: "#13ef93",
   risk: "#ff7a5c",
@@ -66,8 +67,13 @@ export default function SuggestionsPanel({
 
   const copy = async (suggestion: Suggestion) => {
     try {
+      const spoken = suggestion.say || suggestion.text;
+      const refs =
+        suggestion.ref && suggestion.ref.length > 0
+          ? `\n\nRef:\n- ${suggestion.ref.join("\n- ")}`
+          : "";
       await navigator.clipboard.writeText(
-        `${suggestion.title}\n${suggestion.text}`,
+        `${suggestion.title}\n"${spoken}"${refs}`,
       );
       setCopied(suggestion.title);
       window.setTimeout(() => setCopied(null), 1500);
@@ -191,37 +197,67 @@ export default function SuggestionsPanel({
           </article>
         )}
 
-        {suggestions.map((suggestion, index) => (
-          <article
-            key={`${suggestion.title}-${index}`}
-            className="suggestion-card"
-            style={
-              {
-                "--kind": KIND_COLORS[suggestion.kind],
-              } as React.CSSProperties
-            }
-          >
-            <div className="suggestion-meta">
-              <span className="kind-badge">
-                {SUGGESTION_KIND_LABELS[suggestion.kind] ?? "Note"}
-              </span>
-              <button
-                type="button"
-                className="copy-link"
-                onClick={() => copy(suggestion)}
-              >
-                {copied === suggestion.title ? "Copied" : "Copy"}
-              </button>
-            </div>
-            <h3>{suggestion.title}</h3>
-            <p>{suggestion.text}</p>
-            {suggestion.source && (
-              <span className="suggestion-source">
-                Source: {suggestion.source}
-              </span>
-            )}
-          </article>
-        ))}
+        {suggestions.map((suggestion, index) => {
+          const spoken = suggestion.say || suggestion.text;
+          const hasStructured = Boolean(
+            suggestion.say || (suggestion.ref && suggestion.ref.length > 0),
+          );
+          return (
+            <article
+              key={`${suggestion.title}-${index}`}
+              className={`suggestion-card${
+                suggestion.kind === "answer" ? " suggestion-card--answer" : ""
+              }`}
+              style={
+                {
+                  "--kind": KIND_COLORS[suggestion.kind],
+                } as React.CSSProperties
+              }
+            >
+              <div className="suggestion-meta">
+                <span className="kind-badge">
+                  {SUGGESTION_KIND_LABELS[suggestion.kind] ?? "Note"}
+                </span>
+                <button
+                  type="button"
+                  className="copy-link"
+                  onClick={() => copy(suggestion)}
+                >
+                  {copied === suggestion.title ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <h3>{suggestion.title}</h3>
+              {suggestion.anchor && (
+                <div className="suggestion-anchor">
+                  <span>Asked:</span> “{suggestion.anchor}”
+                </div>
+              )}
+              {hasStructured ? (
+                <div className="suggestion-say">
+                  <span className="suggestion-zone-label">Say</span>
+                  <p>“{spoken}”</p>
+                </div>
+              ) : (
+                <p>{suggestion.text}</p>
+              )}
+              {suggestion.ref && suggestion.ref.length > 0 && (
+                <div className="suggestion-ref">
+                  <span className="suggestion-zone-label">Ref</span>
+                  <ul>
+                    {suggestion.ref.map((item, refIndex) => (
+                      <li key={`${refIndex}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {suggestion.source && (
+                <span className="suggestion-source">
+                  Source: {suggestion.source}
+                </span>
+              )}
+            </article>
+          );
+        })}
 
         {status === "loading" && suggestions.length === 0 && (
           <div className="suggestion-skeleton">
