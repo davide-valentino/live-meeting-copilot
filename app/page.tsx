@@ -1787,129 +1787,130 @@ export default function Home() {
           </section>
         </aside>
 
-        <section className="panel transcript-panel">
-          <div className="panel-head">
-            <div>
-              <h2>Transcript</h2>
-              <span className="muted">
-                {turns.length === 0 && !isLive
-                  ? "Results appear here"
-                  : `${turns.length} ${turns.length === 1 ? "turn" : "turns"}`}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="ghost-button"
-              onClick={copyTranscript}
-              disabled={turns.length === 0}
-            >
-              Copy
-            </button>
-          </div>
-
-          <div
-            className="transcript"
-            ref={scrollRef}
-            onScroll={onTranscriptScroll}
-          >
-            {turns.length === 0 && interim.length === 0 && (
-              <div className="empty-state">
-                <div className="empty-icon" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-                <h3>Ready when the meeting starts</h3>
-                <p>
-                  Add a brief on the left, press <strong>Start listening</strong>
-                  , and the transcript and suggestions will build in real time.
-                </p>
-                <p className="hint">
-                  Two or more people on one microphone works. Headphones reduce
-                  crosstalk and improve speaker separation.
-                </p>
-              </div>
-            )}
-
-            {turns.map((turn) => (
-              <article
-                key={turn.id}
-                className="turn"
-                style={
-                  {
-                    "--speaker": speakerColor(turn.speaker),
-                  } as React.CSSProperties
-                }
-              >
-                <div className="turn-meta">
-                  <span className="speaker-pill">
-                    {displayName(turn.speaker)}
-                  </span>
-                  <span className="timestamp">{formatClock(turn.start)}</span>
-                </div>
-                <p className="turn-text">{turn.text}</p>
-              </article>
-            ))}
-
-            {interim.length > 0 && (
-              <div className="interim">
-                {interim.map((run, index) => (
-                  <p
-                    key={`${run.speaker}-${index}`}
-                    style={
-                      {
-                        "--speaker": speakerColor(run.speaker),
-                      } as React.CSSProperties
-                    }
-                  >
-                    <span className="speaker-pill">
-                      {displayName(run.speaker)}
-                    </span>
-                    <span className="interim-text">{run.text}</span>
-                    <span className="caret" aria-hidden="true" />
-                  </p>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="panel-foot">
-            <span>
-              {wordCount} {wordCount === 1 ? "word" : "words"}
-            </span>
-            <span>
-              {speakers.length}{" "}
-              {speakers.length === 1 ? "speaker" : "speakers"}
-            </span>
-            <span>
-              {contextStatus === "ready"
-                ? "context ready"
-                : contextStatus === "loading"
-                  ? "preparing context"
-                  : contextStatus === "error"
-                    ? "context error"
-                    : "no context"}
-            </span>
-          </div>
-        </section>
+        <SuggestionsPanel
+          suggestions={suggestions}
+          status={suggestStatus}
+          error={suggestError}
+          note={suggestionNote}
+          lastSuggestedAt={lastSuggestedAt}
+          autoSuggest={autoSuggest}
+          onToggleAuto={() => setAutoSuggest((value) => !value)}
+          onSuggest={() => void requestSuggestions(true)}
+          disabled={!canSuggest || suggestStatus === "loading"}
+          summary={summary}
+          summaryStatus={summaryStatus}
+          summaryError={summaryError}
+          onWrapUp={() => void requestSummary()}
+          canWrapUp={canWrapUp}
+        />
 
         <aside className="right-column">
-          <SuggestionsPanel
-            suggestions={suggestions}
-            status={suggestStatus}
-            error={suggestError}
-            note={suggestionNote}
-            lastSuggestedAt={lastSuggestedAt}
-            autoSuggest={autoSuggest}
-            onToggleAuto={() => setAutoSuggest((value) => !value)}
-            onSuggest={() => void requestSuggestions(true)}
-            disabled={!canSuggest || suggestStatus === "loading"}
-            summary={summary}
-            summaryStatus={summaryStatus}
-            summaryError={summaryError}
-            onWrapUp={() => void requestSummary()}
-            canWrapUp={canWrapUp}
-          />
+          <section className="panel transcript-panel">
+            <div className="panel-head">
+              <div>
+                <h2>Transcript</h2>
+                <span className="muted">
+                  {turns.length === 0 && !isLive
+                    ? "Results appear here"
+                    : `${turns.length} ${turns.length === 1 ? "turn" : "turns"}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={copyTranscript}
+                disabled={turns.length === 0}
+              >
+                Copy
+              </button>
+            </div>
+
+            <div
+              className="transcript"
+              ref={scrollRef}
+              onScroll={onTranscriptScroll}
+            >
+              {turns.length === 0 && interim.length === 0 && (
+                <div className="empty-state">
+                  <div className="empty-icon" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                  <h3>Ready when the meeting starts</h3>
+                  <p>
+                    Add a brief on the left, press{" "}
+                    <strong>Start listening</strong>, and the transcript and
+                    suggestions will build in real time.
+                  </p>
+                  <p className="hint">
+                    Two or more people on one microphone works. Headphones
+                    reduce crosstalk and improve speaker separation.
+                  </p>
+                </div>
+              )}
+
+              {turns.map((turn) => (
+                <article
+                  key={turn.id}
+                  className="turn"
+                  style={
+                    {
+                      "--speaker": speakerColor(turn.speaker),
+                    } as React.CSSProperties
+                  }
+                >
+                  <div className="turn-meta">
+                    <span className="speaker-pill">
+                      {displayName(turn.speaker)}
+                    </span>
+                    <span className="timestamp">{formatClock(turn.start)}</span>
+                  </div>
+                  <p className="turn-text">{turn.text}</p>
+                </article>
+              ))}
+
+              {interim.length > 0 && (
+                <div className="interim">
+                  {interim.map((run, index) => (
+                    <p
+                      key={`${run.speaker}-${index}`}
+                      style={
+                        {
+                          "--speaker": speakerColor(run.speaker),
+                        } as React.CSSProperties
+                      }
+                    >
+                      <span className="speaker-pill">
+                        {displayName(run.speaker)}
+                      </span>
+                      <span className="interim-text">{run.text}</span>
+                      <span className="caret" aria-hidden="true" />
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="panel-foot">
+              <span>
+                {wordCount} {wordCount === 1 ? "word" : "words"}
+              </span>
+              <span>
+                {speakers.length}{" "}
+                {speakers.length === 1 ? "speaker" : "speakers"}
+              </span>
+              <span>
+                {contextStatus === "ready"
+                  ? "context ready"
+                  : contextStatus === "loading"
+                    ? "preparing context"
+                    : contextStatus === "error"
+                      ? "context error"
+                      : "no context"}
+              </span>
+            </div>
+          </section>
         </aside>
       </div>
 

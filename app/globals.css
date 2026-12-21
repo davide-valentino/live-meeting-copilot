@@ -651,7 +651,29 @@ h1 {
 }
 
 .transcript-panel {
-  min-height: calc(100vh - 240px);
+  min-height: 0;
+}
+
+.right-column .transcript-panel {
+  position: sticky;
+  top: 14px;
+}
+
+.right-column .transcript {
+  height: auto;
+  min-height: 360px;
+  max-height: calc(100vh - 280px);
+}
+
+.right-column .turn {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.right-column .turn-meta {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
 }
 
 /* ---- saved sessions panel --------------------------------------------- */
@@ -1168,8 +1190,7 @@ h1 {
 /* ---- suggestions panel ------------------------------------------------- */
 
 .suggestions-panel {
-  position: sticky;
-  top: 14px;
+  min-height: calc(100vh - 240px);
 }
 
 .suggest-actions {
@@ -1200,10 +1221,8 @@ h1 {
 .suggestion-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  max-height: calc(100vh - 400px);
-  overflow-y: auto;
+  gap: 12px;
+  padding: 16px 18px;
 }
 
 .suggestion-card {
@@ -1302,8 +1321,8 @@ h1 {
 }
 
 .suggestion-say p {
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
   color: var(--text);
   margin: 0;
 }
@@ -1463,12 +1482,12 @@ h1 {
     grid-column: 1 / -1;
   }
 
-  .suggestions-panel {
+  .right-column .transcript-panel {
     position: static;
   }
 
-  .suggestion-list {
-    max-height: none;
+  .right-column .transcript {
+    max-height: 460px;
   }
 }
 
@@ -1479,10 +1498,11 @@ h1 {
 
   .transcript {
     height: auto;
-    min-height: 420px;
+    min-height: 320px;
     max-height: 62vh;
   }
 
+  .suggestions-panel,
   .transcript-panel {
     min-height: 0;
   }
