@@ -5,14 +5,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ContextDocument,
   ContextSession,
+  LanguageCode,
+  LiveTranslation,
   MeetingSession,
   MeetingSessionSummary,
   MeetingSummary,
+  ReplyLanguageCode,
   SessionTurn,
+  SourceLanguageCode,
   Suggestion,
   TranscriptTurn,
 } from "@/lib/meeting";
-import { countWords, formatClock } from "@/lib/meeting";
+import {
+  countWords,
+  DEFAULT_REPLY_LANGUAGE,
+  DEFAULT_SOURCE_LANGUAGE,
+  DEFAULT_USER_LANGUAGE,
+  formatClock,
+  REPLY_LANGUAGE_OPTIONS,
+  SOURCE_LANGUAGE_OPTIONS,
+  SPECIFIC_LANGUAGE_OPTIONS,
+} from "@/lib/meeting";
 import ContextPanel from "./components/ContextPanel";
 import SessionsPanel from "./components/SessionsPanel";
 import SuggestionsPanel from "./components/SuggestionsPanel";
@@ -42,11 +55,15 @@ type SaveSnapshot = {
   turns: Turn[];
   names: Record<number, string>;
   suggestions: Suggestion[];
+  translation: LiveTranslation | null;
   summary: MeetingSummary | null;
   context: ContextSession | null;
   model: string | null;
   lastSuggestedAt: number | null;
   elapsed: number;
+  sourceLanguage: SourceLanguageCode;
+  userLanguage: LanguageCode;
+  replyLanguage: ReplyLanguageCode;
 };
 
 type SaveFieldKey = keyof SaveSnapshot;
@@ -57,11 +74,15 @@ const SAVE_FIELD_KEYS: SaveFieldKey[] = [
   "turns",
   "names",
   "suggestions",
+  "translation",
   "summary",
   "context",
   "model",
   "lastSuggestedAt",
   "elapsed",
+  "sourceLanguage",
+  "userLanguage",
+  "replyLanguage",
 ];
 
 function normalizeSnapshot(snapshot: SaveSnapshot): SaveSnapshot {
@@ -78,11 +99,15 @@ function snapshotFields(snapshot: SaveSnapshot): SnapshotFields {
     turns: JSON.stringify(normalized.turns),
     names: JSON.stringify(normalized.names),
     suggestions: JSON.stringify(normalized.suggestions),
+    translation: JSON.stringify(normalized.translation),
     summary: JSON.stringify(normalized.summary),
     context: JSON.stringify(normalized.context),
     model: JSON.stringify(normalized.model),
     lastSuggestedAt: JSON.stringify(normalized.lastSuggestedAt),
     elapsed: String(normalized.elapsed),
+    sourceLanguage: normalized.sourceLanguage,
+    userLanguage: normalized.userLanguage,
+    replyLanguage: normalized.replyLanguage,
   };
 }
 
@@ -159,6 +184,16 @@ export default function Home() {
   const [openCodeOk, setOpenCodeOk] = useState<boolean | null>(null);
 
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [translation, setTranslation] = useState<LiveTranslation | null>(null);
+  const [sourceLanguage, setSourceLanguage] = useState<SourceLanguageCode>(
+    DEFAULT_SOURCE_LANGUAGE,
+  );
+  const [userLanguage, setUserLanguage] = useState<LanguageCode>(
+    DEFAULT_USER_LANGUAGE,
+  );
+  const [replyLanguage, setReplyLanguage] = useState<ReplyLanguageCode>(
+    DEFAULT_REPLY_LANGUAGE,
+  );
   const [suggestStatus, setSuggestStatus] = useState<SuggestStatus>("idle");
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const [suggestionNote, setSuggestionNote] = useState<string | null>(null);
@@ -196,6 +231,10 @@ export default function Home() {
   const documentsRef = useRef<ContextDocument[]>([]);
   const contextRef = useRef<ContextSession | null>(null);
   const suggestionsRef = useRef<Suggestion[]>([]);
+  const translationRef = useRef<LiveTranslation | null>(null);
+  const sourceLanguageRef = useRef<SourceLanguageCode>(DEFAULT_SOURCE_LANGUAGE);
+  const userLanguageRef = useRef<LanguageCode>(DEFAULT_USER_LANGUAGE);
+  const replyLanguageRef = useRef<ReplyLanguageCode>(DEFAULT_REPLY_LANGUAGE);
   const summaryRef = useRef<MeetingSummary | null>(null);
   const lastSuggestedAtRef = useRef<number | null>(null);
   const modelLabelRef = useRef<string | null>(null);
@@ -231,6 +270,22 @@ export default function Home() {
   useEffect(() => {
     suggestionsRef.current = suggestions;
   }, [suggestions]);
+
+  useEffect(() => {
+    translationRef.current = translation;
+  }, [translation]);
+
+  useEffect(() => {
+    sourceLanguageRef.current = sourceLanguage;
+  }, [sourceLanguage]);
+
+  useEffect(() => {
+    userLanguageRef.current = userLanguage;
+  }, [userLanguage]);
+
+  useEffect(() => {
+    replyLanguageRef.current = replyLanguage;
+  }, [replyLanguage]);
 
   useEffect(() => {
     summaryRef.current = summary;
@@ -346,11 +401,15 @@ export default function Home() {
         turns: turnsRef.current,
         names: namesRef.current,
         suggestions: suggestionsRef.current,
+        translation: translationRef.current,
         summary: summaryRef.current,
         context: contextRef.current,
         model: modelLabelRef.current,
         lastSuggestedAt: lastSuggestedAtRef.current,
         elapsed: overrides?.elapsed ?? currentElapsed(),
+        sourceLanguage: sourceLanguageRef.current,
+        userLanguage: userLanguageRef.current,
+        replyLanguage: replyLanguageRef.current,
       });
       const fields = snapshotFields(snapshot);
       const previous = savedFieldsRef.current;
@@ -464,6 +523,8 @@ export default function Home() {
     setContextError(null);
     suggestionsRef.current = [];
     setSuggestions([]);
+    translationRef.current = null;
+    setTranslation(null);
     setSuggestStatus("idle");
     setSuggestError(null);
     setSuggestionNote(null);
@@ -563,7 +624,19 @@ export default function Home() {
 
         suggestionsRef.current = session.suggestions;
         setSuggestions(session.suggestions);
-        setSuggestStatus(session.suggestions.length > 0 ? "ready" : "idle");
+        translationRef.current = session.translation ?? null;
+        setTranslation(session.translation ?? null);
+        sourceLanguageRef.current = session.sourceLanguage;
+        setSourceLanguage(session.sourceLanguage);
+        userLanguageRef.current = session.userLanguage;
+        setUserLanguage(session.userLanguage);
+        replyLanguageRef.current = session.replyLanguage;
+        setReplyLanguage(session.replyLanguage);
+        setSuggestStatus(
+          session.suggestions.length > 0 || session.translation
+            ? "ready"
+            : "idle",
+        );
         setSuggestError(null);
         setSuggestionNote(null);
         lastSuggestedAtRef.current = session.lastSuggestedAt;
@@ -593,11 +666,15 @@ export default function Home() {
           turns: session.turns,
           names: session.names,
           suggestions: session.suggestions,
+          translation: session.translation ?? null,
           summary: session.summary,
           context: session.context,
           model,
           lastSuggestedAt: session.lastSuggestedAt,
           elapsed: session.elapsed,
+          sourceLanguage: session.sourceLanguage,
+          userLanguage: session.userLanguage,
+          replyLanguage: session.replyLanguage,
         });
       } catch (cause) {
         setSessionsError(
@@ -889,11 +966,15 @@ export default function Home() {
       turns,
       names,
       suggestions,
+      translation,
       summary,
       context,
       model: modelLabel,
       lastSuggestedAt,
       elapsed: currentElapsed(),
+      sourceLanguage,
+      userLanguage,
+      replyLanguage,
     });
     const previous = savedFieldsRef.current;
     const changed = SAVE_FIELD_KEYS.some((key) => previous[key] !== fields[key]);
@@ -905,10 +986,14 @@ export default function Home() {
     turns,
     names,
     suggestions,
+    translation,
     summary,
     context,
     modelLabel,
     lastSuggestedAt,
+    sourceLanguage,
+    userLanguage,
+    replyLanguage,
     currentElapsed,
     scheduleSave,
   ]);
@@ -1056,6 +1141,8 @@ export default function Home() {
       setOpenCodeOk(true);
       suggestionsRef.current = [];
       setSuggestions([]);
+      translationRef.current = null;
+      setTranslation(null);
       setSuggestStatus("idle");
       summaryRef.current = null;
       setSummary(null);
@@ -1112,10 +1199,14 @@ export default function Home() {
           turns: currentTurns,
           names: namesRef.current,
           max: 3,
+          sourceLanguage: sourceLanguageRef.current,
+          userLanguage: userLanguageRef.current,
+          replyLanguage: replyLanguageRef.current,
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         suggestions?: Suggestion[];
+        translation?: LiveTranslation | null;
         error?: string;
       };
 
@@ -1124,10 +1215,22 @@ export default function Home() {
       }
 
       const next = Array.isArray(payload.suggestions) ? payload.suggestions : [];
+      const nextTranslation = payload.translation ?? null;
+
+      if (nextTranslation !== null) {
+        setTranslation(nextTranslation);
+      } else {
+        setTranslation(null);
+      }
 
       if (next.length > 0) {
         setSuggestions(next);
         setSuggestionNote(null);
+        lastSuggestedWordsRef.current = currentWords;
+        setLastSuggestedAt(Date.now());
+      } else if (nextTranslation) {
+        setSuggestions([]);
+        setSuggestionNote("No reply suggestions needed right now.");
         lastSuggestedWordsRef.current = currentWords;
         setLastSuggestedAt(Date.now());
       } else {
@@ -1163,6 +1266,7 @@ export default function Home() {
           sessionID: session.sessionID,
           turns: currentTurns,
           names: namesRef.current,
+          userLanguage: userLanguageRef.current,
         }),
       });
       const payload = (await response.json().catch(() => ({}))) as
@@ -1216,11 +1320,15 @@ export default function Home() {
       turns: turnsRef.current,
       names: namesRef.current,
       suggestions: suggestionsRef.current,
+      translation: translationRef.current,
       summary: summaryRef.current,
       context,
       model,
       lastSuggestedAt: lastSuggestedAtRef.current,
       elapsed,
+      sourceLanguage: sourceLanguageRef.current,
+      userLanguage: userLanguageRef.current,
+      replyLanguage: replyLanguageRef.current,
     };
 
     const response = await fetch("/api/sessions", {
@@ -1346,7 +1454,7 @@ export default function Home() {
       const scheme = tokenPayload.scheme === "token" ? "token" : "bearer";
       const params = new URLSearchParams({
         model: "nova-3",
-        language: "en",
+        language: sourceLanguageRef.current,
         diarize_model: "latest",
         interim_results: "true",
         utterance_end_ms: "1000",
@@ -1696,6 +1804,61 @@ export default function Home() {
         </div>
       )}
 
+      <section className="panel language-bar" aria-label="Language settings">
+        <div className="language-control">
+          <label htmlFor="source-language">Listening</label>
+          <select
+            id="source-language"
+            value={sourceLanguage}
+            onChange={(event) =>
+              setSourceLanguage(event.target.value as SourceLanguageCode)
+            }
+            disabled={isLive || isBusy}
+            title="Applies when starting the audio stream"
+          >
+            {SOURCE_LANGUAGE_OPTIONS.map((option) => (
+              <option key={option.code} value={option.code}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="language-control">
+          <label htmlFor="user-language">Your language</label>
+          <select
+            id="user-language"
+            value={userLanguage}
+            onChange={(event) =>
+              setUserLanguage(event.target.value as LanguageCode)
+            }
+          >
+            {SPECIFIC_LANGUAGE_OPTIONS.map((option) => (
+              <option key={option.code} value={option.code}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="language-control">
+          <label htmlFor="reply-language">Reply in</label>
+          <select
+            id="reply-language"
+            value={replyLanguage}
+            onChange={(event) =>
+              setReplyLanguage(event.target.value as ReplyLanguageCode)
+            }
+          >
+            {REPLY_LANGUAGE_OPTIONS.map((option) => (
+              <option key={option.code} value={option.code}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
+
       <div className="workspace">
         <aside className="left-column">
           <SessionsPanel
@@ -1789,6 +1952,10 @@ export default function Home() {
 
         <SuggestionsPanel
           suggestions={suggestions}
+          translation={translation}
+          sourceLanguage={sourceLanguage}
+          userLanguage={userLanguage}
+          replyLanguage={replyLanguage}
           status={suggestStatus}
           error={suggestError}
           note={suggestionNote}

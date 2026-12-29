@@ -1,13 +1,25 @@
 import type {
   ContextDocument,
   ContextSession,
+  LanguageCode,
+  LiveTranslation,
   MeetingSummary,
+  ReplyLanguageCode,
   SessionTurn,
+  SourceLanguageCode,
   Suggestion,
   SuggestionKind,
   TranscriptTurn,
 } from "@/lib/meeting";
-import { SUGGESTION_KINDS } from "@/lib/meeting";
+import {
+  DEFAULT_REPLY_LANGUAGE,
+  DEFAULT_SOURCE_LANGUAGE,
+  DEFAULT_USER_LANGUAGE,
+  REPLY_LANGUAGE_OPTIONS,
+  SOURCE_LANGUAGE_OPTIONS,
+  SPECIFIC_LANGUAGE_OPTIONS,
+  SUGGESTION_KINDS,
+} from "@/lib/meeting";
 
 export class BadRequestError extends Error {}
 
@@ -26,6 +38,65 @@ const MAX_SUMMARY_ITEM_CHARS = 500;
 const MAX_TITLE_CHARS = 120;
 const MAX_MODEL_CHARS = 200;
 const MAX_ELAPSED_SECONDS = 7 * 24 * 60 * 60;
+const MAX_TRANSLATION_CHARS = 2_000;
+const MAX_DETECTED_LANGUAGE_CHARS = 80;
+
+const SOURCE_LANGUAGE_SET = new Set<string>(
+  SOURCE_LANGUAGE_OPTIONS.map((item) => item.code),
+);
+const SPECIFIC_LANGUAGE_SET = new Set<string>(
+  SPECIFIC_LANGUAGE_OPTIONS.map((item) => item.code),
+);
+const REPLY_LANGUAGE_SET = new Set<string>(
+  REPLY_LANGUAGE_OPTIONS.map((item) => item.code),
+);
+
+export function parseSourceLanguage(value: unknown): SourceLanguageCode {
+  if (value === undefined || value === null) return DEFAULT_SOURCE_LANGUAGE;
+  if (typeof value !== "string" || !SOURCE_LANGUAGE_SET.has(value.trim())) {
+    throw new BadRequestError("sourceLanguage is invalid.");
+  }
+  return value.trim() as SourceLanguageCode;
+}
+
+export function parseUserLanguage(value: unknown): LanguageCode {
+  if (value === undefined || value === null) return DEFAULT_USER_LANGUAGE;
+  if (typeof value !== "string" || !SPECIFIC_LANGUAGE_SET.has(value.trim())) {
+    throw new BadRequestError("userLanguage is invalid.");
+  }
+  return value.trim() as LanguageCode;
+}
+
+export function parseReplyLanguage(value: unknown): ReplyLanguageCode {
+  if (value === undefined || value === null) return DEFAULT_REPLY_LANGUAGE;
+  if (typeof value !== "string" || !REPLY_LANGUAGE_SET.has(value.trim())) {
+    throw new BadRequestError("replyLanguage is invalid.");
+  }
+  return value.trim() as ReplyLanguageCode;
+}
+
+export function parseStoredTranslation(value: unknown): LiveTranslation | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new BadRequestError("translation must be an object or null.");
+  }
+  const record = value as Record<string, unknown>;
+  const text =
+    typeof record.text === "string"
+      ? record.text.trim().slice(0, MAX_TRANSLATION_CHARS)
+      : "";
+  if (!text) return null;
+
+  const detectedLanguage =
+    typeof record.detectedLanguage === "string" && record.detectedLanguage.trim()
+      ? record.detectedLanguage.trim().slice(0, MAX_DETECTED_LANGUAGE_CHARS)
+      : undefined;
+
+  return {
+    text,
+    ...(detectedLanguage ? { detectedLanguage } : {}),
+  };
+}
 
 export function parseDocuments(value: unknown): ContextDocument[] {
   if (value === undefined || value === null) return [];
@@ -235,6 +306,10 @@ export function parseStoredSuggestions(value: unknown): Suggestion[] {
       typeof record.say === "string" && record.say.trim()
         ? record.say.trim().slice(0, 600)
         : undefined;
+    const sayTranslation =
+      typeof record.sayTranslation === "string" && record.sayTranslation.trim()
+        ? record.sayTranslation.trim().slice(0, 600)
+        : undefined;
     const rawText =
       typeof record.text === "string" ? record.text.trim().slice(0, 600) : "";
     const text = rawText || say || "";
@@ -268,6 +343,7 @@ export function parseStoredSuggestions(value: unknown): Suggestion[] {
       title,
       text,
       ...(say ? { say } : {}),
+      ...(sayTranslation ? { sayTranslation } : {}),
       ...(ref && ref.length > 0 ? { ref } : {}),
       ...(anchor ? { anchor } : {}),
       ...(source ? { source } : {}),

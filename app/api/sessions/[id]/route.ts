@@ -16,11 +16,15 @@ import {
   parseMeetingSessionID,
   parseModelLabel,
   parseNames,
+  parseReplyLanguage,
   parseSessionTitle,
+  parseSourceLanguage,
   parseStoredContext,
   parseStoredSuggestions,
   parseStoredSummary,
+  parseStoredTranslation,
   parseStoredTurns,
+  parseUserLanguage,
 } from "@/lib/server/validate";
 
 export const dynamic = "force-dynamic";
@@ -86,6 +90,9 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     if (record.suggestions !== undefined) {
       patch.suggestions = parseStoredSuggestions(record.suggestions);
     }
+    if (record.translation !== undefined) {
+      patch.translation = parseStoredTranslation(record.translation);
+    }
     if (record.summary !== undefined) {
       patch.summary = parseStoredSummary(record.summary);
     }
@@ -100,6 +107,15 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     }
     if (record.lastSuggestedAt !== undefined) {
       patch.lastSuggestedAt = parseLastSuggestedAt(record.lastSuggestedAt);
+    }
+    if (record.sourceLanguage !== undefined) {
+      patch.sourceLanguage = parseSourceLanguage(record.sourceLanguage);
+    }
+    if (record.userLanguage !== undefined) {
+      patch.userLanguage = parseUserLanguage(record.userLanguage);
+    }
+    if (record.replyLanguage !== undefined) {
+      patch.replyLanguage = parseReplyLanguage(record.replyLanguage);
     }
 
     const updated = updateSession(id, patch);

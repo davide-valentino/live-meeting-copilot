@@ -6,6 +6,7 @@ import {
   parseNames,
   parseSessionID,
   parseTurns,
+  parseUserLanguage,
 } from "@/lib/server/validate";
 
 export const dynamic = "force-dynamic";
@@ -18,13 +19,20 @@ export async function POST(request: Request) {
       sessionID?: unknown;
       turns?: unknown;
       names?: unknown;
+      userLanguage?: unknown;
     };
 
     const sessionID = parseSessionID(body.sessionID);
     const turns = parseTurns(body.turns);
     const names = parseNames(body.names);
+    const userLanguage = parseUserLanguage(body.userLanguage);
 
-    const result = await generateSummary({ sessionID, turns, names });
+    const result = await generateSummary({
+      sessionID,
+      turns,
+      names,
+      userLanguage,
+    });
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof BadRequestError) {

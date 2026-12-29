@@ -8,11 +8,15 @@ import {
   parseLastSuggestedAt,
   parseModelLabel,
   parseNames,
+  parseReplyLanguage,
   parseSessionTitle,
+  parseSourceLanguage,
   parseStoredContext,
   parseStoredSuggestions,
   parseStoredSummary,
+  parseStoredTranslation,
   parseStoredTurns,
+  parseUserLanguage,
 } from "@/lib/server/validate";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +59,10 @@ export async function POST(request: Request) {
         record.suggestions === undefined
           ? []
           : parseStoredSuggestions(record.suggestions),
+      translation:
+        record.translation === undefined
+          ? null
+          : parseStoredTranslation(record.translation),
       summary:
         record.summary === undefined
           ? null
@@ -69,6 +77,9 @@ export async function POST(request: Request) {
         record.lastSuggestedAt === undefined
           ? null
           : parseLastSuggestedAt(record.lastSuggestedAt),
+      sourceLanguage: parseSourceLanguage(record.sourceLanguage),
+      userLanguage: parseUserLanguage(record.userLanguage),
+      replyLanguage: parseReplyLanguage(record.replyLanguage),
     });
 
     return NextResponse.json(created, { status: 201 });

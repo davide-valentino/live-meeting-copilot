@@ -12,12 +12,25 @@ import {
 
 import type {
   ContextDocument,
+  LanguageCode,
+  LiveTranslation,
   MeetingSummary,
+  ReplyLanguageCode,
+  SourceLanguageCode,
   Suggestion,
   SuggestionKind,
   TranscriptTurn,
 } from "@/lib/meeting";
-import { countWords, formatClock, SUGGESTION_KINDS } from "@/lib/meeting";
+import {
+  countWords,
+  DEFAULT_REPLY_LANGUAGE,
+  DEFAULT_SOURCE_LANGUAGE,
+  DEFAULT_USER_LANGUAGE,
+  formatClock,
+  isBilingualConfig,
+  languageLabel,
+  SUGGESTION_KINDS,
+} from "@/lib/meeting";
 
 type Client = ReturnType<typeof OpenCode.make>;
 
@@ -269,10 +282,17 @@ function buildSeedPrompt(documents: ContextDocument[]): string {
   ].join("\n");
 }
 
+type LanguageSettings = {
+  sourceLanguage: SourceLanguageCode;
+  userLanguage: LanguageCode;
+  replyLanguage: ReplyLanguageCode;
+};
+
 function buildSuggestionPrompt(
   turns: TranscriptTurn[],
   names: Record<number, string>,
   max: number,
+  languages: LanguageSettings,
 ): string {
   const lines: string[] = [];
   let used = 0;
@@ -287,25 +307,77 @@ function buildSuggestionPrompt(
     used += line.length;
   }
 
+  const bilingual = isBilingualConfig(
+    languages.sourceLanguage,
+    languages.userLanguage,
+    languages.replyLanguage,
+  );
+
+  if (!bilingual) {
+    return [
+      "LIVE TRANSCRIPT (oldest first)",
+      lines.join("\n"),
+      "END TRANSCRIPT",
+      "",
+      "TASK",
+      `Propose up to ${max} contributions the user could make right now in this meeting.`,
+      "First, check the latest transcript turns for any unanswered or hanging question directed at the room or user. If one exists, make your first suggestion kind \"answer\" with \"anchor\" quoting the question.",
+      "Otherwise, prefer concrete questions, relevant facts from the brief, risks, or next actions.",
+      "Do not repeat a point that was just made. If nothing useful applies, return an empty list.",
+      "",
+      "Return ONLY valid JSON, with no markdown fence or commentary:",
+      '{"suggestions":[{"kind":"answer|question|talking_point|risk|action|fact","title":"short title","anchor":"short trigger quote or hanging question from transcript (optional)","say":"verbatim 1-2 sentence spoken line in natural first-person speech","ref":["short reference fact, ID, date, or number"],"source":"document name or transcript"}]}',
+      "",
+      "RULES",
+      "- Maximum 3 suggestions.",
+      "- Titles: at most 8 words.",
+      "- \"say\": at most 40 words. Write ONLY the exact words the user can read aloud verbatim in first-person conversational speech. Never include meta-advice (e.g. do NOT write \"Worth saying...\" or \"Before walking tickets:\").",
+      "- \"ref\": 1 to 4 short scannable bullets (numbers, ticket IDs, dates, constraints) backing up \"say\". Keep each under 12 words; omit if none apply.",
+      "- \"anchor\": short verbatim snippet from the latest transcript turn when replying to a hanging question or specific remark.",
+      "- Use only facts present in the meeting context or transcript.",
+      "- Include a source document name when the suggestion relies on the brief; otherwise use \"transcript\".",
+    ].join("\n");
+  }
+
+  const userLang = `${languageLabel(languages.userLanguage)} (${languages.userLanguage})`;
+  const sourceLang =
+    languages.sourceLanguage === "multi"
+      ? "Auto-detect from the transcript"
+      : `${languageLabel(languages.sourceLanguage)} (${languages.sourceLanguage})`;
+  const replyLang =
+    languages.replyLanguage === "auto"
+      ? languages.sourceLanguage === "multi"
+        ? "the same language the speaker is using in the latest transcript turns"
+        : `${languageLabel(languages.sourceLanguage)} (${languages.sourceLanguage})`
+      : `${languageLabel(languages.replyLanguage)} (${languages.replyLanguage})`;
+
   return [
     "LIVE TRANSCRIPT (oldest first)",
     lines.join("\n"),
     "END TRANSCRIPT",
     "",
+    "LANGUAGE SETTINGS",
+    `- Listening / source language: ${sourceLang}`,
+    `- User's preferred language (for translation, titles, glosses, and refs): ${userLang}`,
+    `- Target reply language (for \"say\"): ${replyLang}`,
+    "",
     "TASK",
-    `Propose up to ${max} contributions the user could make right now in this meeting.`,
+    `1. Translate the most recent 1-4 transcript turns into ${userLang}, preserving meaning and tone.`,
+    `2. Propose up to ${max} ready-to-use replies or contributions the user could say right now, phrased naturally in ${replyLang}, each with a brief translation/meaning in ${userLang}.`,
     "First, check the latest transcript turns for any unanswered or hanging question directed at the room or user. If one exists, make your first suggestion kind \"answer\" with \"anchor\" quoting the question.",
     "Otherwise, prefer concrete questions, relevant facts from the brief, risks, or next actions.",
-    "Do not repeat a point that was just made. If nothing useful applies, return an empty list.",
+    "Do not repeat a point that was just made. If nothing useful applies, return an empty suggestions list (still include translation).",
     "",
     "Return ONLY valid JSON, with no markdown fence or commentary:",
-    '{"suggestions":[{"kind":"answer|question|talking_point|risk|action|fact","title":"short title","anchor":"short trigger quote or hanging question from transcript (optional)","say":"verbatim 1-2 sentence spoken line in natural first-person speech","ref":["short reference fact, ID, date, or number"],"source":"document name or transcript"}]}',
+    `{"translation":{"detected_language":"detected language name","text":"concise translation of the most recent transcript turns in ${userLang}"},"suggestions":[{"kind":"answer|question|talking_point|risk|action|fact","title":"short title in ${userLang}","anchor":"short trigger quote or hanging question from transcript (optional)","say":"verbatim 1-2 sentence spoken line in natural first-person speech in ${replyLang}","say_translation":"brief translation or meaning of say in ${userLang}","ref":["short reference fact, ID, date, or number in ${userLang}"],"source":"document name or transcript"}]}`,
     "",
     "RULES",
+    `- "translation.text": concise, natural translation of the latest turns into ${userLang}.`,
     "- Maximum 3 suggestions.",
-    "- Titles: at most 8 words.",
-    "- \"say\": at most 40 words. Write ONLY the exact words the user can read aloud verbatim in first-person conversational speech. Never include meta-advice (e.g. do NOT write \"Worth saying...\" or \"Before walking tickets:\").",
-    "- \"ref\": 1 to 4 short scannable bullets (numbers, ticket IDs, dates, constraints) backing up \"say\". Keep each under 12 words; omit if none apply.",
+    `- Titles: at most 8 words, in ${userLang}.`,
+    `- "say": at most 40 words, written ONLY in ${replyLang}. Write ONLY the exact words the user can read aloud verbatim in first-person conversational speech. Never include meta-advice.`,
+    `- "say_translation": concise translation/meaning of "say" in ${userLang} (at most 40 words) so the user knows what they are saying.`,
+    `- "ref": 1 to 4 short scannable bullets in ${userLang} backing up "say". Keep each under 12 words; omit if none apply.`,
     "- \"anchor\": short verbatim snippet from the latest transcript turn when replying to a hanging question or specific remark.",
     "- Use only facts present in the meeting context or transcript.",
     "- Include a source document name when the suggestion relies on the brief; otherwise use \"transcript\".",
@@ -352,8 +424,41 @@ function extractJsonObject(value: string): unknown {
   return null;
 }
 
-function parseSuggestions(text: string, max: number): Suggestion[] {
+function parseTranslation(data: unknown): LiveTranslation | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const raw = (data as Record<string, unknown>).translation;
+  if (!raw) return null;
+
+  if (typeof raw === "string") {
+    const text = raw.trim().slice(0, 2_000);
+    return text ? { text } : null;
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) return null;
+
+  const record = raw as Record<string, unknown>;
+  const text =
+    typeof record.text === "string" ? record.text.trim().slice(0, 2_000) : "";
+  if (!text) return null;
+
+  const detectedRaw = record.detected_language ?? record.detectedLanguage;
+  const detectedLanguage =
+    typeof detectedRaw === "string" && detectedRaw.trim()
+      ? detectedRaw.trim().slice(0, 80)
+      : undefined;
+
+  return {
+    text,
+    ...(detectedLanguage ? { detectedLanguage } : {}),
+  };
+}
+
+function parseSuggestionResponse(
+  text: string,
+  max: number,
+  bilingual: boolean,
+): { suggestions: Suggestion[]; translation: LiveTranslation | null } {
   const data = extractJsonObject(text);
+  const translation = bilingual ? parseTranslation(data) : null;
   const items =
     data && typeof data === "object" && Array.isArray((data as { suggestions?: unknown }).suggestions)
       ? ((data as { suggestions: unknown[] }).suggestions)
@@ -367,6 +472,13 @@ function parseSuggestions(text: string, max: number): Suggestion[] {
       const say =
         typeof record.say === "string" && record.say.trim()
           ? record.say.trim().slice(0, 600)
+          : undefined;
+      const sayTranslationRaw = record.say_translation ?? record.sayTranslation;
+      const sayTranslation =
+        bilingual &&
+        typeof sayTranslationRaw === "string" &&
+        sayTranslationRaw.trim()
+          ? sayTranslationRaw.trim().slice(0, 600)
           : undefined;
       const rawText = typeof record.text === "string" ? record.text.trim() : "";
       const body = rawText || say || "";
@@ -400,27 +512,33 @@ function parseSuggestions(text: string, max: number): Suggestion[] {
         title,
         text: body.slice(0, 600),
         ...(say ? { say } : {}),
+        ...(sayTranslation ? { sayTranslation } : {}),
         ...(ref && ref.length > 0 ? { ref } : {}),
         ...(anchor ? { anchor } : {}),
         ...(source ? { source } : {}),
       });
       if (parsed.length >= max) break;
     }
-    if (parsed.length > 0) return parsed;
+    if (parsed.length > 0 || translation) {
+      return { suggestions: parsed, translation };
+    }
   }
 
   if (text.trim()) {
-    return [
-      {
-        kind: "note",
-        title: "Copilot note",
-        text: text.trim().slice(0, 600),
-        source: "model",
-      },
-    ];
+    return {
+      suggestions: [
+        {
+          kind: "note",
+          title: "Copilot note",
+          text: text.trim().slice(0, 600),
+          source: "model",
+        },
+      ],
+      translation: null,
+    };
   }
 
-  return [];
+  return { suggestions: [], translation: null };
 }
 
 function parseSummary(text: string): MeetingSummary {
@@ -552,6 +670,7 @@ export async function createContextSession(input: {
 
 export type SuggestionResult = {
   suggestions: Suggestion[];
+  translation: LiveTranslation | null;
   model: string;
   generatedAt: number;
   usage: { input: number; output: number };
@@ -562,15 +681,28 @@ export async function generateSuggestions(input: {
   turns: TranscriptTurn[];
   names: Record<number, string>;
   max?: number;
+  sourceLanguage?: SourceLanguageCode;
+  userLanguage?: LanguageCode;
+  replyLanguage?: ReplyLanguageCode;
 }): Promise<SuggestionResult> {
   const max = Math.min(Math.max(input.max ?? 3, 1), 4);
+  const languages: LanguageSettings = {
+    sourceLanguage: input.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE,
+    userLanguage: input.userLanguage ?? DEFAULT_USER_LANGUAGE,
+    replyLanguage: input.replyLanguage ?? DEFAULT_REPLY_LANGUAGE,
+  };
+  const bilingual = isBilingualConfig(
+    languages.sourceLanguage,
+    languages.userLanguage,
+    languages.replyLanguage,
+  );
   const client = await getClient();
   const model = await resolveModel(client);
 
   const result = await client.session.generate(
     {
       sessionID: input.sessionID,
-      prompt: buildSuggestionPrompt(input.turns, input.names, max),
+      prompt: buildSuggestionPrompt(input.turns, input.names, max, languages),
     },
     { signal: AbortSignal.timeout(GENERATE_TIMEOUT_MS) },
   );
@@ -582,8 +714,11 @@ export async function generateSuggestions(input: {
     );
   }
 
+  const parsed = parseSuggestionResponse(result.text, max, bilingual);
+
   return {
-    suggestions: parseSuggestions(result.text, max),
+    suggestions: parsed.suggestions,
+    translation: parsed.translation,
     model: model.label,
     generatedAt: Date.now(),
     usage: {
@@ -602,9 +737,12 @@ export async function generateSummary(input: {
   sessionID: string;
   turns: TranscriptTurn[];
   names: Record<number, string>;
+  userLanguage?: LanguageCode;
 }): Promise<SummaryResult> {
   const client = await getClient();
   const model = await resolveModel(client);
+  const userLanguage = input.userLanguage ?? DEFAULT_USER_LANGUAGE;
+  const userLangLabel = `${languageLabel(userLanguage)} (${userLanguage})`;
 
   const lines: string[] = [];
   for (const turn of input.turns) {
@@ -619,10 +757,10 @@ export async function generateSummary(input: {
     "END TRANSCRIPT",
     "",
     "TASK",
-    "Write a wrap-up for the user. Use the meeting context already in this session as the source of truth.",
+    `Write a wrap-up for the user in ${userLangLabel}. Use the meeting context already in this session as the source of truth.`,
     "Return ONLY valid JSON:",
     '{"summary":"3-5 sentence summary","decisions":["..."],"actions":["..."],"open_questions":["..."]}',
-    "Rules: no invented facts. Use empty arrays when a category has nothing. Max 6 items per array.",
+    `Rules: write all fields in ${userLangLabel}. No invented facts. Use empty arrays when a category has nothing. Max 6 items per array.`,
   ].join("\n");
 
   const result = await client.session.generate(

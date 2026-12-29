@@ -3,17 +3,29 @@
 import { useState } from "react";
 
 import type {
+  LanguageCode,
+  LiveTranslation,
   MeetingSummary,
+  ReplyLanguageCode,
+  SourceLanguageCode,
   Suggestion,
   SuggestionKind,
 } from "@/lib/meeting";
-import { SUGGESTION_KIND_LABELS } from "@/lib/meeting";
+import {
+  isBilingualConfig,
+  languageLabel,
+  SUGGESTION_KIND_LABELS,
+} from "@/lib/meeting";
 
 type SuggestStatus = "idle" | "loading" | "ready" | "error";
 type SummaryStatus = "idle" | "loading" | "ready" | "error";
 
 type Props = {
   suggestions: Suggestion[];
+  translation: LiveTranslation | null;
+  sourceLanguage: SourceLanguageCode;
+  userLanguage: LanguageCode;
+  replyLanguage: ReplyLanguageCode;
   status: SuggestStatus;
   error: string | null;
   note: string | null;
@@ -49,6 +61,10 @@ function relativeTime(timestamp: number | null): string {
 
 export default function SuggestionsPanel({
   suggestions,
+  translation,
+  sourceLanguage,
+  userLanguage,
+  replyLanguage,
   status,
   error,
   note,
@@ -64,22 +80,40 @@ export default function SuggestionsPanel({
   canWrapUp,
 }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
+  const bilingual = isBilingualConfig(
+    sourceLanguage,
+    userLanguage,
+    replyLanguage,
+  );
+  const replyLangLabel =
+    replyLanguage === "auto"
+      ? sourceLanguage === "multi"
+        ? translation?.detectedLanguage || "Speaker's language"
+        : languageLabel(sourceLanguage)
+      : languageLabel(replyLanguage);
 
-  const copy = async (suggestion: Suggestion) => {
+  const copyText = async (key: string, value: string) => {
     try {
-      const spoken = suggestion.say || suggestion.text;
-      const refs =
-        suggestion.ref && suggestion.ref.length > 0
-          ? `\n\nRef:\n- ${suggestion.ref.join("\n- ")}`
-          : "";
-      await navigator.clipboard.writeText(
-        `${suggestion.title}\n"${spoken}"${refs}`,
-      );
-      setCopied(suggestion.title);
-      window.setTimeout(() => setCopied(null), 1500);
+      await navigator.clipboard.writeText(value);
+      setCopied(key);
+      window.setTimeout(() => {
+        setCopied((previous) => (previous === key ? null : previous));
+      }, 1500);
     } catch {
       // Clipboard can be blocked; the text is still selectable.
     }
+  };
+
+  const copy = async (suggestion: Suggestion, key: string) => {
+    const spoken = suggestion.say || suggestion.text;
+    const gloss = suggestion.sayTranslation
+      ? `\n(${languageLabel(userLanguage)}: ${suggestion.sayTranslation})`
+      : "";
+    const refs =
+      suggestion.ref && suggestion.ref.length > 0
+        ? `\n\nRef:\n- ${suggestion.ref.join("\n- ")}`
+        : "";
+    await copyText(key, `${suggestion.title}\n"${spoken}"${gloss}${refs}`);
   };
 
   return (
@@ -197,10 +231,39 @@ export default function SuggestionsPanel({
           </article>
         )}
 
+        {translation && (bilingual || Boolean(translation.text)) && (
+          <article className="translation-card">
+            <div className="translation-head">
+              <div className="translation-title-group">
+                <span className="translation-label">Live translation</span>
+                <span className="translation-langs">
+                  {translation.detectedLanguage
+                    ? `${translation.detectedLanguage} → `
+                    : ""}
+                  {languageLabel(userLanguage)}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="copy-link"
+                onClick={() => void copyText("translation", translation.text)}
+              >
+                {copied === "translation" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <p className="translation-text">{translation.text}</p>
+          </article>
+        )}
+
         {suggestions.map((suggestion, index) => {
           const spoken = suggestion.say || suggestion.text;
+          const cardKey = `card-${index}`;
+          const replyKey = `reply-${index}`;
+          const isBilingualCard = bilingual || Boolean(suggestion.sayTranslation);
           const hasStructured = Boolean(
-            suggestion.say || (suggestion.ref && suggestion.ref.length > 0),
+            suggestion.say ||
+              suggestion.sayTranslation ||
+              (suggestion.ref && suggestion.ref.length > 0),
           );
           return (
             <article
@@ -221,9 +284,9 @@ export default function SuggestionsPanel({
                 <button
                   type="button"
                   className="copy-link"
-                  onClick={() => copy(suggestion)}
+                  onClick={() => void copy(suggestion, cardKey)}
                 >
-                  {copied === suggestion.title ? "Copied" : "Copy"}
+                  {copied === cardKey ? "Copied" : "Copy"}
                 </button>
               </div>
               <h3>{suggestion.title}</h3>
@@ -234,8 +297,29 @@ export default function SuggestionsPanel({
               )}
               {hasStructured ? (
                 <div className="suggestion-say">
-                  <span className="suggestion-zone-label">Say</span>
+                  <div className="suggestion-say-head">
+                    <span className="suggestion-zone-label">
+                      {isBilingualCard
+                        ? `Reply · ${replyLangLabel}`
+                        : "Say"}
+                    </span>
+                    {isBilingualCard && (
+                      <button
+                        type="button"
+                        className="copy-link"
+                        onClick={() => void copyText(replyKey, spoken)}
+                      >
+                        {copied === replyKey ? "Copied" : "Copy reply"}
+                      </button>
+                    )}
+                  </div>
                   <p>“{spoken}”</p>
+                  {suggestion.sayTranslation && (
+                    <div className="suggestion-gloss">
+                      <span>{languageLabel(userLanguage)}:</span>{" "}
+                      {suggestion.sayTranslation}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p>{suggestion.text}</p>
@@ -267,7 +351,10 @@ export default function SuggestionsPanel({
           </div>
         )}
 
-        {status !== "loading" && suggestions.length === 0 && !summary && (
+        {status !== "loading" &&
+          suggestions.length === 0 &&
+          !summary &&
+          !translation && (
           <div className="suggestion-empty">
             <h3>No suggestions yet</h3>
             <p>
@@ -279,7 +366,7 @@ export default function SuggestionsPanel({
           </div>
         )}
 
-        {note && suggestions.length > 0 && (
+        {note && (suggestions.length > 0 || translation) && (
           <p className="suggestion-note">{note}</p>
         )}
       </div>

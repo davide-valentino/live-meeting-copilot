@@ -4,8 +4,11 @@ import { generateSuggestions } from "@/lib/server/opencode";
 import {
   BadRequestError,
   parseNames,
+  parseReplyLanguage,
   parseSessionID,
+  parseSourceLanguage,
   parseTurns,
+  parseUserLanguage,
 } from "@/lib/server/validate";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +22,9 @@ export async function POST(request: Request) {
       turns?: unknown;
       names?: unknown;
       max?: unknown;
+      sourceLanguage?: unknown;
+      userLanguage?: unknown;
+      replyLanguage?: unknown;
     };
 
     const sessionID = parseSessionID(body.sessionID);
@@ -28,8 +34,19 @@ export async function POST(request: Request) {
       typeof body.max === "number" && Number.isFinite(body.max)
         ? Math.min(Math.max(Math.floor(body.max), 1), 4)
         : 3;
+    const sourceLanguage = parseSourceLanguage(body.sourceLanguage);
+    const userLanguage = parseUserLanguage(body.userLanguage);
+    const replyLanguage = parseReplyLanguage(body.replyLanguage);
 
-    const result = await generateSuggestions({ sessionID, turns, names, max });
+    const result = await generateSuggestions({
+      sessionID,
+      turns,
+      names,
+      max,
+      sourceLanguage,
+      userLanguage,
+      replyLanguage,
+    });
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof BadRequestError) {

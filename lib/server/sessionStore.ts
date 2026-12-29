@@ -14,18 +14,27 @@ import Database from "better-sqlite3";
 import type {
   ContextDocument,
   ContextSession,
+  LanguageCode,
+  LiveTranslation,
   MeetingSession,
   MeetingSessionSummary,
   MeetingSummary,
+  ReplyLanguageCode,
   SessionTurn,
+  SourceLanguageCode,
   Suggestion,
   TitleSource,
 } from "@/lib/meeting";
-import { countWords } from "@/lib/meeting";
+import {
+  countWords,
+  DEFAULT_REPLY_LANGUAGE,
+  DEFAULT_SOURCE_LANGUAGE,
+  DEFAULT_USER_LANGUAGE,
+} from "@/lib/meeting";
 
 type Db = Database.Database;
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const DEFAULT_LIST_LIMIT = 100;
 const PREVIEW_CHARS = 140;
 
@@ -70,6 +79,7 @@ type SessionRow = {
   turns_json: string;
   names_json: string;
   suggestions_json: string;
+  translation_json: string | null;
   summary_json: string | null;
   last_suggested_at: number | null;
   elapsed: number;
@@ -80,6 +90,9 @@ type SessionRow = {
   preview: string | null;
   title_source: string;
   title_generated_at: number | null;
+  source_language: string;
+  user_language: string;
+  reply_language: string;
 };
 
 type SessionSummaryRow = Pick<
@@ -107,11 +120,15 @@ export type SessionPatch = {
   turns?: SessionTurn[];
   names?: Record<number, string>;
   suggestions?: Suggestion[];
+  translation?: LiveTranslation | null;
   summary?: MeetingSummary | null;
   context?: ContextSession | null;
   model?: string | null;
   elapsed?: number;
   lastSuggestedAt?: number | null;
+  sourceLanguage?: SourceLanguageCode;
+  userLanguage?: LanguageCode;
+  replyLanguage?: ReplyLanguageCode;
 };
 
 export type SessionCreateInput = SessionPatch & {
@@ -170,6 +187,7 @@ function migrate(db: Db): void {
       turns_json TEXT NOT NULL,
       names_json TEXT NOT NULL,
       suggestions_json TEXT NOT NULL,
+      translation_json TEXT,
       summary_json TEXT,
       last_suggested_at INTEGER,
       elapsed REAL NOT NULL DEFAULT 0,
@@ -179,7 +197,10 @@ function migrate(db: Db): void {
       has_summary INTEGER NOT NULL DEFAULT 0,
       preview TEXT,
       title_source TEXT NOT NULL DEFAULT 'auto',
-      title_generated_at INTEGER
+      title_generated_at INTEGER,
+      source_language TEXT NOT NULL DEFAULT 'multi',
+      user_language TEXT NOT NULL DEFAULT 'en',
+      reply_language TEXT NOT NULL DEFAULT 'auto'
     );
   `);
 
@@ -194,6 +215,24 @@ function migrate(db: Db): void {
   }
   if (!names.has("title_generated_at")) {
     db.exec("ALTER TABLE sessions ADD COLUMN title_generated_at INTEGER");
+  }
+  if (!names.has("translation_json")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN translation_json TEXT");
+  }
+  if (!names.has("source_language")) {
+    db.exec(
+      "ALTER TABLE sessions ADD COLUMN source_language TEXT NOT NULL DEFAULT 'multi'",
+    );
+  }
+  if (!names.has("user_language")) {
+    db.exec(
+      "ALTER TABLE sessions ADD COLUMN user_language TEXT NOT NULL DEFAULT 'en'",
+    );
+  }
+  if (!names.has("reply_language")) {
+    db.exec(
+      "ALTER TABLE sessions ADD COLUMN reply_language TEXT NOT NULL DEFAULT 'auto'",
+    );
   }
 
   db.exec(`
@@ -254,11 +293,17 @@ function toSession(row: SessionRow): MeetingSession {
     turns: parseJson<SessionTurn[]>(row.turns_json, []),
     names: parseJson<Record<number, string>>(row.names_json, {}),
     suggestions: parseJson<Suggestion[]>(row.suggestions_json, []),
+    translation: parseJson<LiveTranslation | null>(row.translation_json, null),
     summary: parseJson<MeetingSummary | null>(row.summary_json, null),
     lastSuggestedAt: row.last_suggested_at,
     elapsed: row.elapsed,
     titleSource: toTitleSource(row.title_source),
     titleGeneratedAt: row.title_generated_at ?? null,
+    sourceLanguage:
+      (row.source_language as SourceLanguageCode) || DEFAULT_SOURCE_LANGUAGE,
+    userLanguage: (row.user_language as LanguageCode) || DEFAULT_USER_LANGUAGE,
+    replyLanguage:
+      (row.reply_language as ReplyLanguageCode) || DEFAULT_REPLY_LANGUAGE,
   };
 }
 
@@ -387,11 +432,15 @@ export function createSession(input: SessionCreateInput): {
     turns: input.turns ?? [],
     names: input.names ?? {},
     suggestions: input.suggestions ?? [],
+    translation: input.translation ?? null,
     summary: input.summary ?? null,
     lastSuggestedAt: input.lastSuggestedAt ?? null,
     elapsed: input.elapsed ?? 0,
     titleSource: input.titleSource ?? "auto",
     titleGeneratedAt: input.titleGeneratedAt ?? null,
+    sourceLanguage: input.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE,
+    userLanguage: input.userLanguage ?? DEFAULT_USER_LANGUAGE,
+    replyLanguage: input.replyLanguage ?? DEFAULT_REPLY_LANGUAGE,
   };
   const derived = derive(session);
 
@@ -400,10 +449,11 @@ export function createSession(input: SessionCreateInput): {
       `INSERT INTO sessions (
         id, title, created_at, updated_at, model, context_json,
         documents_json, turns_json, names_json, suggestions_json,
-        summary_json, last_suggested_at, elapsed,
+        translation_json, summary_json, last_suggested_at, elapsed,
         turn_count, word_count, document_count, has_summary, preview,
-        title_source, title_generated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        title_source, title_generated_at,
+        source_language, user_language, reply_language
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       session.id,
@@ -416,6 +466,7 @@ export function createSession(input: SessionCreateInput): {
       JSON.stringify(session.turns),
       JSON.stringify(session.names),
       JSON.stringify(session.suggestions),
+      session.translation ? JSON.stringify(session.translation) : null,
       session.summary ? JSON.stringify(session.summary) : null,
       session.lastSuggestedAt,
       session.elapsed,
@@ -426,6 +477,9 @@ export function createSession(input: SessionCreateInput): {
       derived.preview,
       session.titleSource,
       session.titleGeneratedAt,
+      session.sourceLanguage,
+      session.userLanguage,
+      session.replyLanguage,
     );
 
   return { session, summary: summarizeSession(session) };
@@ -451,6 +505,8 @@ export function updateSession(
     turns: patch.turns ?? existing.turns,
     names: patch.names ?? existing.names,
     suggestions: patch.suggestions ?? existing.suggestions,
+    translation:
+      patch.translation !== undefined ? patch.translation : existing.translation,
     summary: patch.summary !== undefined ? patch.summary : existing.summary,
     context: patch.context !== undefined ? patch.context : existing.context,
     model: patch.model !== undefined ? patch.model : existing.model,
@@ -459,6 +515,9 @@ export function updateSession(
       patch.lastSuggestedAt !== undefined
         ? patch.lastSuggestedAt
         : existing.lastSuggestedAt,
+    sourceLanguage: patch.sourceLanguage ?? existing.sourceLanguage,
+    userLanguage: patch.userLanguage ?? existing.userLanguage,
+    replyLanguage: patch.replyLanguage ?? existing.replyLanguage,
   };
   const derived = derive(updated);
 
@@ -467,10 +526,11 @@ export function updateSession(
       `UPDATE sessions SET
         title = ?, updated_at = ?, model = ?, context_json = ?,
         documents_json = ?, turns_json = ?, names_json = ?,
-        suggestions_json = ?, summary_json = ?, last_suggested_at = ?,
-        elapsed = ?, turn_count = ?, word_count = ?,
+        suggestions_json = ?, translation_json = ?, summary_json = ?,
+        last_suggested_at = ?, elapsed = ?, turn_count = ?, word_count = ?,
         document_count = ?, has_summary = ?, preview = ?,
-        title_source = ?, title_generated_at = ?
+        title_source = ?, title_generated_at = ?,
+        source_language = ?, user_language = ?, reply_language = ?
        WHERE id = ?`,
     )
     .run(
@@ -482,6 +542,7 @@ export function updateSession(
       JSON.stringify(updated.turns),
       JSON.stringify(updated.names),
       JSON.stringify(updated.suggestions),
+      updated.translation ? JSON.stringify(updated.translation) : null,
       updated.summary ? JSON.stringify(updated.summary) : null,
       updated.lastSuggestedAt,
       updated.elapsed,
@@ -492,6 +553,9 @@ export function updateSession(
       derived.preview,
       updated.titleSource,
       updated.titleGeneratedAt,
+      updated.sourceLanguage,
+      updated.userLanguage,
+      updated.replyLanguage,
       id,
     );
 

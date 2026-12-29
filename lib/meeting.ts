@@ -34,11 +34,83 @@ export const SUGGESTION_KINDS: SuggestionKind[] = [
   "note",
 ];
 
+export type LanguageCode =
+  | "en"
+  | "id"
+  | "es"
+  | "fr"
+  | "de"
+  | "it"
+  | "pt"
+  | "ja"
+  | "ko"
+  | "zh";
+
+export type SourceLanguageCode = "multi" | LanguageCode;
+export type ReplyLanguageCode = "auto" | LanguageCode;
+
+export type LanguageOption<T extends string = string> = {
+  code: T;
+  label: string;
+};
+
+export const SPECIFIC_LANGUAGE_OPTIONS: LanguageOption<LanguageCode>[] = [
+  { code: "en", label: "English" },
+  { code: "id", label: "Bahasa Indonesia" },
+  { code: "es", label: "Spanish" },
+  { code: "fr", label: "French" },
+  { code: "de", label: "German" },
+  { code: "it", label: "Italian" },
+  { code: "pt", label: "Portuguese" },
+  { code: "ja", label: "Japanese" },
+  { code: "ko", label: "Korean" },
+  { code: "zh", label: "Chinese" },
+];
+
+export const SOURCE_LANGUAGE_OPTIONS: LanguageOption<SourceLanguageCode>[] = [
+  { code: "multi", label: "Auto-detect" },
+  ...SPECIFIC_LANGUAGE_OPTIONS,
+];
+
+export const REPLY_LANGUAGE_OPTIONS: LanguageOption<ReplyLanguageCode>[] = [
+  { code: "auto", label: "Match speaker" },
+  ...SPECIFIC_LANGUAGE_OPTIONS,
+];
+
+export const DEFAULT_SOURCE_LANGUAGE: SourceLanguageCode = "multi";
+export const DEFAULT_USER_LANGUAGE: LanguageCode = "en";
+export const DEFAULT_REPLY_LANGUAGE: ReplyLanguageCode = "auto";
+
+export function languageLabel(code: string): string {
+  if (code === "multi") return "Auto-detect";
+  if (code === "auto") return "Match speaker";
+  return (
+    SPECIFIC_LANGUAGE_OPTIONS.find((item) => item.code === code)?.label ?? code
+  );
+}
+
+export function isBilingualConfig(
+  sourceLanguage: SourceLanguageCode,
+  userLanguage: LanguageCode,
+  replyLanguage: ReplyLanguageCode,
+): boolean {
+  if (sourceLanguage === "multi") return true;
+  if (sourceLanguage !== userLanguage) return true;
+  if (replyLanguage !== "auto" && replyLanguage !== userLanguage) return true;
+  return false;
+}
+
+export type LiveTranslation = {
+  text: string;
+  detectedLanguage?: string;
+};
+
 export type Suggestion = {
   kind: SuggestionKind;
   title: string;
   text: string;
   say?: string;
+  sayTranslation?: string;
   ref?: string[];
   anchor?: string;
   source?: string;
@@ -71,11 +143,15 @@ export type MeetingSession = {
   turns: SessionTurn[];
   names: Record<number, string>;
   suggestions: Suggestion[];
+  translation: LiveTranslation | null;
   summary: MeetingSummary | null;
   lastSuggestedAt: number | null;
   elapsed: number;
   titleSource: TitleSource;
   titleGeneratedAt: number | null;
+  sourceLanguage: SourceLanguageCode;
+  userLanguage: LanguageCode;
+  replyLanguage: ReplyLanguageCode;
 };
 
 export type MeetingSessionSummary = {
