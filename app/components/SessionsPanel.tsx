@@ -56,6 +56,7 @@ export default function SessionsPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [pending, setPending] = useState<"save" | "auto" | null>(null);
+  const [autoNamingId, setAutoNamingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const startEditing = (session: MeetingSessionSummary) => {
@@ -87,7 +88,7 @@ export default function SessionsPanel({
   };
 
   const runAutoName = async (id: string) => {
-    if (pending || disabled) return;
+    if (pending || autoNamingId || disabled) return;
     setPending("auto");
     const ok = await onAutoName(id);
     setPending(null);
@@ -95,6 +96,13 @@ export default function SessionsPanel({
       setEditingId(null);
       setDraftTitle("");
     }
+  };
+
+  const runQuickAutoName = async (id: string) => {
+    if (pending || autoNamingId || disabled) return;
+    setAutoNamingId(id);
+    await onAutoName(id);
+    setAutoNamingId(null);
   };
 
   const copyValue = async (key: string, value: string) => {
@@ -237,16 +245,28 @@ export default function SessionsPanel({
               )}
               <div className="session-actions">
                 {!editing && (
-                  <button
-                    type="button"
-                    className="session-icon-button"
-                    onClick={() => startEditing(session)}
-                    disabled={disabled}
-                    aria-label={`Rename ${session.title}`}
-                    title="Rename or auto-name session"
-                  >
-                    ✎
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="session-icon-button"
+                      onClick={() => void runQuickAutoName(session.id)}
+                      disabled={disabled || autoNamingId !== null}
+                      aria-label={`Auto-name ${session.title}`}
+                      title="Auto-name session from transcript"
+                    >
+                      {autoNamingId === session.id ? "…" : "✦"}
+                    </button>
+                    <button
+                      type="button"
+                      className="session-icon-button"
+                      onClick={() => startEditing(session)}
+                      disabled={disabled || autoNamingId !== null}
+                      aria-label={`Rename ${session.title}`}
+                      title="Rename or auto-name session"
+                    >
+                      ✎
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -258,7 +278,7 @@ export default function SessionsPanel({
                     }
                     onDelete(session.id);
                   }}
-                  disabled={disabled || pending !== null}
+                  disabled={disabled || pending !== null || autoNamingId !== null}
                   aria-label={`Delete ${session.title}`}
                   title="Delete saved session"
                 >

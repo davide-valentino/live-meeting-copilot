@@ -14,6 +14,7 @@ import type {
   SessionTurn,
   SourceLanguageCode,
   Suggestion,
+  TitleSource,
   TranscriptTurn,
 } from "@/lib/meeting";
 import {
@@ -241,6 +242,7 @@ export default function Home() {
   const loadedSignatureRef = useRef<string | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const sessionTitleRef = useRef<string | null>(null);
+  const titleSourceRef = useRef<TitleSource>("auto");
   const autoTitleEligibleRef = useRef(false);
   const autoTitleAttemptedRef = useRef<string | null>(null);
   const autoTitleInFlightRef = useRef<string | null>(null);
@@ -502,6 +504,7 @@ export default function Home() {
     sessionIdRef.current = null;
     setSessionId(null);
     sessionTitleRef.current = null;
+    titleSourceRef.current = "auto";
     autoTitleEligibleRef.current = false;
     autoTitleAttemptedRef.current = null;
     autoTitleInFlightRef.current = null;
@@ -585,6 +588,7 @@ export default function Home() {
         sessionIdRef.current = session.id;
         setSessionId(session.id);
         sessionTitleRef.current = session.title;
+        titleSourceRef.current = session.titleSource;
         autoTitleEligibleRef.current =
           session.titleSource === "auto" && session.titleGeneratedAt === null;
         autoTitleAttemptedRef.current = null;
@@ -748,6 +752,7 @@ export default function Home() {
       options: {
         turns?: Turn[];
         names?: Record<number, string>;
+        userLanguage?: LanguageCode;
         force?: boolean;
         silent?: boolean;
       } = {},
@@ -759,6 +764,7 @@ export default function Home() {
           body.turns = options.turns;
           if (options.names) body.names = options.names;
         }
+        if (options.userLanguage) body.userLanguage = options.userLanguage;
         if (options.force) body.force = true;
 
         const response = await fetch(
@@ -788,6 +794,7 @@ export default function Home() {
           upsertSessionSummary(summaryRow);
           if (sessionIdRef.current === summaryRow.id) {
             sessionTitleRef.current = summaryRow.title;
+            titleSourceRef.current = summaryRow.titleSource;
             autoTitleEligibleRef.current =
               summaryRow.titleSource === "auto" &&
               summaryRow.titleGeneratedAt === null;
@@ -826,7 +833,7 @@ export default function Home() {
           (total, turn) => total + countWords(turn.text),
           0,
         );
-        if (currentTurns.length < 2 && words < 6) return;
+        if (words < 25) return;
       }
 
       autoTitleAttemptedRef.current = id;
@@ -834,6 +841,7 @@ export default function Home() {
       void requestSessionTitle(id, {
         turns: currentTurns.slice(0, 20),
         names: namesRef.current,
+        userLanguage: userLanguageRef.current,
         silent: true,
       }).finally(() => {
         if (autoTitleInFlightRef.current === id) {
@@ -870,6 +878,7 @@ export default function Home() {
           upsertSessionSummary(summaryRow);
           if (sessionIdRef.current === id) {
             sessionTitleRef.current = summaryRow.title;
+            titleSourceRef.current = summaryRow.titleSource;
             autoTitleEligibleRef.current =
               summaryRow.titleSource === "auto" &&
               summaryRow.titleGeneratedAt === null;
@@ -893,11 +902,15 @@ export default function Home() {
       const options: {
         turns?: Turn[];
         names?: Record<number, string>;
+        userLanguage?: LanguageCode;
         force: boolean;
       } = { force: true };
-      if (id === sessionIdRef.current && turnsRef.current.length > 0) {
-        options.turns = turnsRef.current.slice(0, 20);
-        options.names = namesRef.current;
+      if (id === sessionIdRef.current) {
+        options.userLanguage = userLanguageRef.current;
+        if (turnsRef.current.length > 0) {
+          options.turns = turnsRef.current.slice(0, 20);
+          options.names = namesRef.current;
+        }
       }
       return requestSessionTitle(id, options);
     },
@@ -1283,13 +1296,34 @@ export default function Home() {
 
       setSummary(payload as MeetingSummary);
       setSummaryStatus("ready");
+
+      const activeId = sessionIdRef.current;
+      if (
+        activeId &&
+        titleSourceRef.current === "auto" &&
+        currentTurns.length > 0 &&
+        autoTitleInFlightRef.current !== activeId
+      ) {
+        autoTitleInFlightRef.current = activeId;
+        void requestSessionTitle(activeId, {
+          turns: currentTurns.slice(0, 20),
+          names: namesRef.current,
+          userLanguage: userLanguageRef.current,
+          force: true,
+          silent: true,
+        }).finally(() => {
+          if (autoTitleInFlightRef.current === activeId) {
+            autoTitleInFlightRef.current = null;
+          }
+        });
+      }
     } catch (cause) {
       setSummaryStatus("error");
       setSummaryError(
         cause instanceof Error ? cause.message : "Could not build a wrap-up.",
       );
     }
-  }, []);
+  }, [requestSessionTitle]);
 
   const freezeElapsed = useCallback((): number => {
     if (timerRef.current !== null) {
@@ -1353,6 +1387,7 @@ export default function Home() {
     sessionIdRef.current = created.id;
     setSessionId(created.id);
     sessionTitleRef.current = created.title;
+    titleSourceRef.current = created.titleSource;
     autoTitleEligibleRef.current =
       created.titleSource === "auto" && created.titleGeneratedAt === null;
     autoTitleAttemptedRef.current = null;

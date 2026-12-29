@@ -790,6 +790,7 @@ function buildTitlePrompt(
   documents: ContextDocument[],
   turns: TranscriptTurn[],
   names: Record<number, string>,
+  userLanguage: LanguageCode = DEFAULT_USER_LANGUAGE,
 ): string {
   const briefParts: string[] = [];
   let briefBudget = MAX_TITLE_BRIEF_CHARS;
@@ -820,20 +821,23 @@ function buildTitlePrompt(
     transcriptChars += line.length;
   }
 
+  const targetLang = `${languageLabel(userLanguage)} (${userLanguage})`;
+
   return [
     "Name this meeting so it is easy to find later in a list of saved sessions.",
-    "Return ONLY the title on one line: 3 to 7 words, sentence case, no quotes, no trailing period, no label like 'Title:'.",
-    "Name the specific subject being discussed. Use the same language as the meeting. Do not invent facts.",
-    "",
-    "MEETING BRIEF",
-    briefParts.length > 0 ? briefParts.join("\n\n") : "No meeting brief provided.",
-    "END MEETING BRIEF",
+    `Return ONLY the title on one line: 3 to 7 words, sentence case, in ${targetLang}, no quotes, no trailing period, no label like 'Title:'.`,
+    "Base the title primarily on what is actually being discussed in the OPENING TRANSCRIPT.",
+    "Use the MEETING BRIEF only as supporting context if it aligns with the transcript; if the transcript is about a different topic, ignore the brief. Do not invent facts.",
     "",
     "OPENING TRANSCRIPT",
     transcriptLines.length > 0
       ? transcriptLines.join("\n")
       : "No transcript yet.",
     "END OPENING TRANSCRIPT",
+    "",
+    "MEETING BRIEF",
+    briefParts.length > 0 ? briefParts.join("\n\n") : "No meeting brief provided.",
+    "END MEETING BRIEF",
   ].join("\n");
 }
 
@@ -895,10 +899,16 @@ export async function generateSessionTitle(input: {
   turns: TranscriptTurn[];
   names: Record<number, string>;
   sessionID?: string | null;
+  userLanguage?: LanguageCode;
 }): Promise<TitleResult> {
   const client = await getClient();
   const titleModel = await resolveTitleModel(client);
-  const prompt = buildTitlePrompt(input.documents, input.turns, input.names);
+  const prompt = buildTitlePrompt(
+    input.documents,
+    input.turns,
+    input.names,
+    input.userLanguage ?? DEFAULT_USER_LANGUAGE,
+  );
 
   const candidates: ResolvedModel[] = [titleModel];
   let mainModel: ResolvedModel | null = null;

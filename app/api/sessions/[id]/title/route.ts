@@ -11,6 +11,7 @@ import {
   parseMeetingSessionID,
   parseNames,
   parseTurns,
+  parseUserLanguage,
 } from "@/lib/server/validate";
 
 export const dynamic = "force-dynamic";
@@ -63,6 +64,10 @@ export async function POST(request: Request, { params }: RouteContext) {
       record.turns === undefined ? session.turns : parseTurns(record.turns);
     const names =
       record.names === undefined ? session.names : parseNames(record.names);
+    const userLanguage =
+      record.userLanguage === undefined
+        ? session.userLanguage
+        : parseUserLanguage(record.userLanguage);
 
     if (session.documents.length === 0 && turns.length === 0) {
       throw new BadRequestError(
@@ -75,6 +80,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       turns,
       names,
       sessionID: session.context?.sessionID ?? null,
+      userLanguage,
     });
 
     const updated = updateSession(id, {
